@@ -1,0 +1,43 @@
+name: Build ObsinOS ISO
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential nasm xorriso git gdisk mtools qemu-system-x86
+
+      - name: Fetch Limine, LVGL, and lwIP
+        run: make deps
+
+      - name: Build ObsinOS ELF
+        run: make -j$(nproc) elf
+
+      - name: Run host-side regression tests
+        run: make test
+
+      - name: Build bootable images
+        run: make iso hdd
+
+      - name: Verify real Internet path in QEMU
+        run: make qemu-internet-test
+
+      - name: Upload bootable images
+        uses: actions/upload-artifact@v4
+        with:
+          name: obsinos-boot-images
+          path: |
+            obsinos.iso
+            obsinos.img

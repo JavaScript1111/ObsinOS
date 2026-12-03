@@ -1,0 +1,41 @@
+#!/bin/sh
+set -eu
+
+image=${1:-obsinos-nettest.iso}
+timeout_seconds=${QEMU_NETTEST_TIMEOUT:-110}
+log=$(mktemp)
+trap 'rm -f "$log"' EXIT HUP INT TERM
+
+if ! command -v qemu-system-x86_64 >/dev/null 2>&1; then
+    echo "qemu-system-x86_64 is required (install qemu-system-x86)." >&2
+    exit 2
+fi
+if ! command -v timeout >/dev/null 2>&1; then
+    echo "timeout is required (coreutils)." >&2
+    exit 2
+fi
+
+set +e
+timeout "${timeout_seconds}s" qemu-system-x86_64 \
+    -machine q35 -cpu max -m 512M -cdrom "$image" -boot d \
+    -nic user,model=e1000 -display none -serial stdio -monitor none \
+    -no-reboot -no-shutdown \
+    -device isa-debug-exit,iobase=0xf4,iosize=0x04 >"$log" 2>&1
+qemu_status=$?
+set -e
+
+cat "$log"
+if [ "$qemu_status" -eq 33 ] && grep -q '\[NETTEST\] PASS:' "$log"; then
+    echo "QEMU Internet smoke test passed."
+    exit 0
+fi
+if [ "$qemu_status" -eq 35 ] && grep -q '\[NETTEST\] FAIL:' "$log"; then
+    echo "QEMU Internet smoke test failed." >&2
+    exit 1
+fi
+if [ "$qemu_status" -eq 124 ]; then
+    echo "QEMU Internet smoke test timed out after ${timeout_seconds}s." >&2
+else
+    echo "QEMU Internet smoke test did not reach a clean pass (QEMU exit $qemu_status)." >&2
+fi
+exit 1
