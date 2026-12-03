@@ -44,6 +44,9 @@ diagnostics=$(grep -E '\[(NETTEST|TLS|NET|E1000|HAL|KE)\]' "$log" | tail -n 12 |
 if [ -n "$diagnostics" ]; then
     printf '::error title=QEMU Internet diagnostics::%s\n' "$diagnostics"
 else
-    printf '::error title=QEMU Internet diagnostics::No guest network diagnostics captured (QEMU exit %s).\n' "$qemu_status"
+    raw_tail=$(tail -n 12 "$log" | tr '\n' ';' | sed 's/;/; /g')
+    log_bytes=$(wc -c < "$log" | tr -d ' ')
+    printf '::error title=QEMU Internet diagnostics::No tagged guest logs (QEMU exit %s, serial bytes=%s); tail=%s\n' \
+        "$qemu_status" "$log_bytes" "$raw_tail"
 fi
 exit 1
