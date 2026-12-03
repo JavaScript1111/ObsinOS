@@ -72,6 +72,7 @@ static bool nettest_module_present(const struct limine_module_response* modules)
 void KeMain(void) {
     HalCli();
     HalSerialInit();
+    HalDebugconEnable(nettest_module_present(g_module_req.response));
     HalPrintf("\n========================================\n");
     HalPrintf("  ObsinOS v1.0.0\n");
     HalPrintf("  64-bit x86_64 NT-style Hybrid Kernel\n");

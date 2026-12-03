@@ -5,7 +5,8 @@ image=${1:-obsinos-nettest.iso}
 timeout_seconds=${QEMU_NETTEST_TIMEOUT:-110}
 log=$(mktemp)
 qemu_debug=$(mktemp)
-trap 'rm -f "$log" "$qemu_debug"' EXIT HUP INT TERM
+debugcon_log=$(mktemp)
+trap 'rm -f "$log" "$qemu_debug" "$debugcon_log"' EXIT HUP INT TERM
 
 if ! command -v qemu-system-x86_64 >/dev/null 2>&1; then
     echo "qemu-system-x86_64 is required (install qemu-system-x86)." >&2
@@ -22,9 +23,11 @@ timeout "${timeout_seconds}s" qemu-system-x86_64 \
     -nic user,model=e1000 -display none -serial stdio -monitor none \
     -no-reboot -no-shutdown \
     -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
+    -debugcon "file:$debugcon_log" -global isa-debugcon.iobase=0xe9 \
     -d guest_errors,cpu_reset -D "$qemu_debug" >"$log" 2>&1
 qemu_status=$?
 set -e
+cat "$debugcon_log" >> "$log"
 
 cat "$log"
 if [ "$qemu_status" -eq 33 ]; then

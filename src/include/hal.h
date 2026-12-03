@@ -24,6 +24,7 @@ void     HalOutPort32(uint16_t port, uint32_t value);
 void     HalIoWait(void);
 
 void HalSerialInit(void);
+void HalDebugconEnable(bool enabled);
 void HalSerialWriteChar(char c);
 void HalSerialWrite(const char* str);
 void HalPrintf(const char* fmt, ...);
