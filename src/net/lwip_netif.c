@@ -145,8 +145,8 @@ void NetPoll(void) {
     }
     if (!g_nettest_started && NetHasDhcpLease()) {
         g_nettest_started = true;
-        HalPrintf("[NETTEST] DHCP lease acquired; requesting verified HTTPS from letsencrypt.org.\n");
-        if (!NetHttpGet("https://letsencrypt.org/", nettest_http_done,
+        HalPrintf("[NETTEST] DHCP lease acquired; requesting a small verified HTTPS resource from letsencrypt.org.\n");
+        if (!NetHttpGet("https://letsencrypt.org/robots.txt", nettest_http_done,
                         &g_nettest_cancel_token))
             nettest_finish(false, 0, -2);
     }

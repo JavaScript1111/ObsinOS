@@ -1283,7 +1283,7 @@ static void internet_check_cb(lv_event_t* e) {
     if (g_network_message)
         lv_label_set_text(g_network_message,
             "Testing DNS and certificate-verified HTTPS to letsencrypt.org...");
-    if (!NetHttpGet("https://letsencrypt.org/", internet_check_done, NULL)) {
+    if (!NetHttpGet("https://letsencrypt.org/robots.txt", internet_check_done, NULL)) {
         g_internet_check_pending = false;
         g_internet_check_result_shown = true;
         if (g_network_message)

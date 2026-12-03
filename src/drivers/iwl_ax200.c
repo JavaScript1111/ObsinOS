@@ -5,6 +5,8 @@
 
 #define IWL_CSR_WINDOW_SIZE 0x2000U
 #define IWL_CSR_RFH_Q0_FRBDCB_WIDX_TRG 0x1C80U
+#define IWL_CSR_HBUS_TARG_WRPTR 0x0460U
+#define IWL_AX200_COMMAND_QUEUE_ID 0U
 #define IWL_CSR_HW_IF_CONFIG_REG 0x000U
 #define IWL_CSR_GP_CNTRL 0x024U
 #define IWL_CSR_HW_REV 0x028U
@@ -45,7 +47,6 @@
 #define IWL_CONTEXT_INFO_TFD_FORMAT_LONG 0x0100U
 #define IWL_CONTEXT_INFO_RB_SIZE_4K 0x4U
 #define IWL_CONTEXT_INFO_RX_QUEUE_LOG2 8U
-#define IWL_AX200_CMD_QUEUE_ENTRIES 32U
 #define IWL_AX200_CMD_QUEUE_LOG2 5U
 #define IWL_CONTEXT_INFO_CMD_QUEUE_SIZE_CB (IWL_AX200_CMD_QUEUE_LOG2 - 3U)
 #define IWL_AX200_RX_FREE_DESC_BYTES (IWL_AX200_RX_RING_ENTRIES * 8U)
@@ -60,7 +61,23 @@
 #define IWL_ALIVE_STATUS_ERR 0xDEADU
 #define IWL_ALIVE_STATUS_OK 0xCAFEU
 #define IWL_ALIVE_FLAG_RFKILL 0x0001U
+#define IWL_AX200_TFD_BUFFER_COUNT 25U
+#define IWL_AX200_COMMAND_DATA_BYTES \
+    (IWL_AX200_CMD_QUEUE_ENTRIES * PAGE_SIZE)
 
+typedef struct __attribute__((packed)) {
+    uint16_t length;
+    uint64_t address;
+} IWL_AX200_TFD_BUFFER;
+
+typedef struct __attribute__((packed)) {
+    uint16_t buffer_count;
+    IWL_AX200_TFD_BUFFER buffers[IWL_AX200_TFD_BUFFER_COUNT];
+    uint32_t reserved;
+} IWL_AX200_TFD;
+
+_Static_assert(sizeof(IWL_AX200_TFD) == 256U,
+               "AX200 Gen2 host-command TFD layout mismatch");
 _Static_assert(sizeof(IWL_AX200_CONTEXT_INFO) == 1792U,
                "Linux Gen2 context-info layout mismatch");
 
@@ -365,7 +382,8 @@ void IwlAx200ReleaseContextDma(IWL_AX200_DEVICE* device) {
     }
     IWL_AX200_DMA_REGION* regions[] = {
         &device->rx_free_ring, &device->rx_used_ring, &device->rx_status,
-        &device->rx_buffers, &device->command_queue, &device->context_info_dma
+        &device->rx_buffers, &device->command_queue, &device->command_data,
+        &device->context_info_dma
     };
     for (size_t i = 0; i < sizeof(regions) / sizeof(regions[0]); ++i) {
         if (regions[i]->physical && regions[i]->page_count)
@@ -393,6 +411,8 @@ bool IwlAx200PrepareContext(IWL_AX200_DEVICE* device, bool runtime_image) {
                                  IWL_AX200_RX_RING_ENTRIES * PAGE_SIZE) ||
         !iwl_allocate_dma_region(&device->command_queue,
                                  IWL_AX200_CMD_TFD_BYTES) ||
+        !iwl_allocate_dma_region(&device->command_data,
+                                 IWL_AX200_COMMAND_DATA_BYTES) ||
         !iwl_allocate_dma_region(&device->context_info_dma,
                                  sizeof(IWL_AX200_CONTEXT_INFO)))
         goto fail;
@@ -430,6 +450,9 @@ bool IwlAx200PrepareContext(IWL_AX200_DEVICE* device, bool runtime_image) {
     device->notification_head = 0;
     device->notification_tail = 0;
     device->notification_count = 0;
+    device->command_write_index = 0;
+    device->command_inflight_count = 0;
+    memset(device->command_inflight, 0, sizeof(device->command_inflight));
     device->state = IWL_AX200_CONTEXT_READY;
     HalPrintf("[IWL] AX200 Gen2 context-info, 256-entry RX rings, and 32-entry command TFD ring prepared; DMA engine remains stopped.\n");
     return true;
@@ -533,6 +556,71 @@ bool IwlAx200PopNotification(IWL_AX200_DEVICE* device,
     return true;
 }
 
+bool IwlAx200SendCommand(IWL_AX200_DEVICE* device, uint8_t command,
+                         uint8_t group, const void* payload,
+                         size_t payload_length, uint16_t* sequence) {
+    if (!device || !sequence || (!payload && payload_length != 0) ||
+        device->state != IWL_AX200_FIRMWARE_ALIVE ||
+        !device->firmware_alive_notification_valid ||
+        !device->context_dma_prepared || payload_length > IWL_AX200_CMD_PAYLOAD_MAX ||
+        device->command_queue.length < IWL_AX200_CMD_TFD_BYTES ||
+        device->command_data.length < IWL_AX200_COMMAND_DATA_BYTES ||
+        device->command_inflight_count >= IWL_AX200_CMD_QUEUE_ENTRIES - 1U)
+        return false;
+
+    uint8_t slot = device->command_write_index;
+    if (slot >= IWL_AX200_CMD_QUEUE_ENTRIES || device->command_inflight[slot])
+        return false;
+
+    uint64_t hhdm = MmGetHhdmOffset();
+    IWL_AX200_TFD* descriptors = (IWL_AX200_TFD*)(uintptr_t)
+        (device->command_queue.physical + hhdm);
+    uint8_t* command_buffer = (uint8_t*)(uintptr_t)
+        (device->command_data.physical + hhdm + (uint64_t)slot * PAGE_SIZE);
+    uint16_t command_sequence =
+        (uint16_t)(((uint16_t)IWL_AX200_COMMAND_QUEUE_ID << 8) | slot);
+    size_t command_length = sizeof(uint32_t) + payload_length;
+    memset(&descriptors[slot], 0, sizeof(descriptors[slot]));
+    descriptors[slot].buffer_count = 1;
+    descriptors[slot].buffers[0].length = (uint16_t)command_length;
+    descriptors[slot].buffers[0].address = device->command_data.physical +
+                                           (uint64_t)slot * PAGE_SIZE;
+    command_buffer[0] = command;
+    command_buffer[1] = group;
+    command_buffer[2] = (uint8_t)command_sequence;
+    command_buffer[3] = (uint8_t)(command_sequence >> 8);
+    if (payload_length) memcpy(command_buffer + sizeof(uint32_t), payload,
+                               payload_length);
+
+    __asm__ volatile("sfence" ::: "memory");
+    device->command_inflight[slot] = true;
+    device->command_inflight_count++;
+    uint8_t next = (uint8_t)((slot + 1U) &
+                             (IWL_AX200_CMD_QUEUE_ENTRIES - 1U));
+    if (!iwl_write_csr(device, IWL_CSR_HBUS_TARG_WRPTR,
+                       ((uint32_t)IWL_AX200_COMMAND_QUEUE_ID << 16) | next)) {
+        device->command_inflight[slot] = false;
+        device->command_inflight_count--;
+        return false;
+    }
+    (void)IwlAx200ReadCsr(device, IWL_CSR_HBUS_TARG_WRPTR);
+    device->command_write_index = next;
+    *sequence = command_sequence;
+    return true;
+}
+
+static void iwl_complete_command_response(IWL_AX200_DEVICE* device,
+                                          uint16_t sequence) {
+    if (sequence & 0x8000U) return; /* unsolicited firmware notification */
+    uint8_t queue = (uint8_t)((sequence >> 8) & 0x1FU);
+    uint8_t slot = (uint8_t)(sequence & 0xFFU);
+    if (queue != IWL_AX200_COMMAND_QUEUE_ID ||
+        slot >= IWL_AX200_CMD_QUEUE_ENTRIES || !device->command_inflight[slot])
+        return;
+    device->command_inflight[slot] = false;
+    if (device->command_inflight_count) device->command_inflight_count--;
+}
+
 static uint16_t iwl_read_le16(const volatile uint8_t* bytes) {
     return (uint16_t)bytes[0] | (uint16_t)((uint16_t)bytes[1] << 8);
 }
@@ -622,6 +710,7 @@ static bool iwl_process_rx_alive(IWL_AX200_DEVICE* device) {
             uint8_t group = rb[offset + 5U];
             uint16_t sequence = iwl_read_le16(rb + offset + 6U);
             size_t payload_length = frame_length - 4U;
+            iwl_complete_command_response(device, sequence);
             iwl_queue_notification(device, command, group, sequence,
                                   rb + offset + 8U, payload_length);
             if (group == 0 && command == IWL_CMD_UCODE_ALIVE_NTFY) {
@@ -644,7 +733,7 @@ static bool iwl_process_rx_alive(IWL_AX200_DEVICE* device) {
                 }
                 device->firmware_alive_notification_valid = true;
                 device->state = IWL_AX200_FIRMWARE_ALIVE;
-                HalPrintf("[IWL] AX200 firmware ALIVE notification decoded (status=0x%04x). RX/command support remains incomplete.\n",
+                HalPrintf("[IWL] AX200 firmware ALIVE notification decoded (status=0x%04x); bounded host-command submission is available, but initialization commands and 802.11 data transport are not.\n",
                           alive_status);
             }
 

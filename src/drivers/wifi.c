@@ -77,7 +77,7 @@ void DrvWifiInit(const struct limine_module_response* modules) {
         HalPrintf("[WIFI] AX200 firmware %s is missing; the adapter cannot be initialized.\n",
                   AX200_FW_NAME);
     }
-    HalPrintf("[WIFI] AX200 CSR power-up, API-77 DMA staging, Gen2 context publication, and firmware-loader start are wired; RX completions are parsed and buffers returned to the ring, but NVM/PHY setup, firmware command transport, 802.11 TX/RX, association, and internet remain incomplete.\n");
+    HalPrintf("[WIFI] AX200 CSR power-up, API-77 DMA staging, Gen2 context/RX rings, firmware-loader start, RX recycling, and bounded host-command queue submission/response tracking are implemented; NVM/PHY initialization, command sequencing, 802.11 TX/RX, association, and Internet remain incomplete.\n");
 }
 
 void DrvWifiPoll(void) {
