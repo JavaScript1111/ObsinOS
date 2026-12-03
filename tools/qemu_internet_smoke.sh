@@ -31,11 +31,19 @@ if [ "$qemu_status" -eq 33 ] && grep -q '\[NETTEST\] PASS:' "$log"; then
 fi
 if [ "$qemu_status" -eq 35 ] && grep -q '\[NETTEST\] FAIL:' "$log"; then
     echo "QEMU Internet smoke test failed." >&2
-    exit 1
-fi
-if [ "$qemu_status" -eq 124 ]; then
-    echo "QEMU Internet smoke test timed out after ${timeout_seconds}s." >&2
 else
-    echo "QEMU Internet smoke test did not reach a clean pass (QEMU exit $qemu_status)." >&2
+    if [ "$qemu_status" -eq 124 ]; then
+        echo "QEMU Internet smoke test timed out after ${timeout_seconds}s." >&2
+    else
+        echo "QEMU Internet smoke test did not reach a clean pass (QEMU exit $qemu_status)." >&2
+    fi
+fi
+# Keep the key guest-side network diagnostics in the GitHub check annotation as
+# well as the raw serial log, so failures can be triaged without a QEMU console.
+diagnostics=$(grep -E '\[(NETTEST|TLS|NET|E1000|HAL|KE)\]' "$log" | tail -n 12 | tr '\n' ';' | sed 's/;/; /g')
+if [ -n "$diagnostics" ]; then
+    printf '::error title=QEMU Internet diagnostics::%s\n' "$diagnostics"
+else
+    printf '::error title=QEMU Internet diagnostics::No guest network diagnostics captured (QEMU exit %s).\n' "$qemu_status"
 fi
 exit 1
