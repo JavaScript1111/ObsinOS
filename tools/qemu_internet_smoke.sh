@@ -21,6 +21,7 @@ set +e
 timeout "${timeout_seconds}s" qemu-system-x86_64 \
     -machine q35 -cpu max -m 512M -cdrom "$image" -boot d \
     -nic user,model=e1000 -display none -serial stdio -monitor none \
+    -no-user-config -boot menu=off \
     -no-reboot -no-shutdown \
     -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
     -debugcon "file:$debugcon_log" -global isa-debugcon.iobase=0xe9 \
