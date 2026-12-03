@@ -47,16 +47,22 @@ void HalSerialInit(void) {
     HalOutPort8(COM1_PORT + 4, 0x0B);
 }
 
-static bool serial_transmit_empty(void) {
-    return (HalInPort8(COM1_PORT + 5) & 0x20) != 0;
+static bool serial_wait_transmit_empty(void) {
+    /* Do not let a missing/broken UART hang boot forever; serial is diagnostic
+     * output and must never be a prerequisite for the kernel or network stack. */
+    for (uint32_t spin = 0; spin < 10000U; ++spin) {
+        if ((HalInPort8(COM1_PORT + 5) & 0x20U) != 0) return true;
+        __asm__ volatile("pause" ::: "memory");
+    }
+    return false;
 }
 
 void HalSerialWriteChar(char c) {
     if (c == '\n') {
-        while (!serial_transmit_empty());
+        if (!serial_wait_transmit_empty()) return;
         HalOutPort8(COM1_PORT, '\r');
     }
-    while (!serial_transmit_empty());
+    if (!serial_wait_transmit_empty()) return;
     HalOutPort8(COM1_PORT, (uint8_t)c);
 }
 
