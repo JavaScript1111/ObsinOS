@@ -4,7 +4,8 @@ set -eu
 image=${1:-obsinos-nettest.iso}
 timeout_seconds=${QEMU_NETTEST_TIMEOUT:-110}
 log=$(mktemp)
-trap 'rm -f "$log"' EXIT HUP INT TERM
+qemu_debug=$(mktemp)
+trap 'rm -f "$log" "$qemu_debug"' EXIT HUP INT TERM
 
 if ! command -v qemu-system-x86_64 >/dev/null 2>&1; then
     echo "qemu-system-x86_64 is required (install qemu-system-x86)." >&2
@@ -20,7 +21,8 @@ timeout "${timeout_seconds}s" qemu-system-x86_64 \
     -machine q35 -cpu max -m 512M -cdrom "$image" -boot d \
     -nic user,model=e1000 -display none -serial stdio -monitor none \
     -no-reboot -no-shutdown \
-    -device isa-debug-exit,iobase=0xf4,iosize=0x04 >"$log" 2>&1
+    -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
+    -d guest_errors,cpu_reset -D "$qemu_debug" >"$log" 2>&1
 qemu_status=$?
 set -e
 
@@ -47,8 +49,9 @@ if [ -n "$diagnostics" ]; then
     printf '::error title=QEMU Internet diagnostics::%s\n' "$diagnostics"
 else
     raw_tail=$(tail -n 12 "$log" | tr '\n' ';' | sed 's/;/; /g')
+    debug_tail=$(tail -n 8 "$qemu_debug" | tr '\n' ';' | sed 's/;/; /g')
     log_bytes=$(wc -c < "$log" | tr -d ' ')
-    printf '::error title=QEMU Internet diagnostics::No tagged guest logs (QEMU exit %s, serial bytes=%s); tail=%s\n' \
-        "$qemu_status" "$log_bytes" "$raw_tail"
+    printf '::error title=QEMU Internet diagnostics::No tagged guest logs (QEMU exit %s, serial bytes=%s); serial_tail=%s; qemu_debug_tail=%s\n' \
+        "$qemu_status" "$log_bytes" "$raw_tail" "$debug_tail"
 fi
 exit 1
