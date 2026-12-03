@@ -72,7 +72,8 @@ static bool nettest_module_present(const struct limine_module_response* modules)
 void KeMain(void) {
     HalCli();
     HalSerialInit();
-    HalDebugconEnable(nettest_module_present(g_module_req.response));
+    /* Port 0xE9 is a passive QEMU/Bochs debug sink; it is harmless when absent. */
+    HalDebugconEnable(true);
     HalPrintf("\n========================================\n");
     HalPrintf("  ObsinOS v1.0.0\n");
     HalPrintf("  64-bit x86_64 NT-style Hybrid Kernel\n");
