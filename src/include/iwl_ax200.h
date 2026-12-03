@@ -10,6 +10,8 @@
 #define IWL_AX200_RX_RING_ENTRIES 256U
 #define IWL_AX200_NOTIFICATION_QUEUE_DEPTH 16U
 #define IWL_AX200_NOTIFICATION_DATA_MAX 512U
+#define IWL_AX200_CMD_QUEUE_ENTRIES 32U
+#define IWL_AX200_CMD_PAYLOAD_MAX 4092U /* one 4 KiB DMA buffer minus header */
 
 typedef enum {
     IWL_AX200_DETACHED = 0,
@@ -105,6 +107,9 @@ typedef struct {
     uint8_t notification_tail;
     uint8_t notification_count;
     IWL_AX200_NOTIFICATION notifications[IWL_AX200_NOTIFICATION_QUEUE_DEPTH];
+    uint8_t command_write_index;
+    uint8_t command_inflight_count;
+    bool command_inflight[IWL_AX200_CMD_QUEUE_ENTRIES];
     uint64_t firmware_boot_start_tick;
     IWL_AX200_STATE state;
     IWL_FW_INFO firmware;
@@ -113,6 +118,7 @@ typedef struct {
     IWL_AX200_DMA_REGION rx_status;
     IWL_AX200_DMA_REGION rx_buffers;
     IWL_AX200_DMA_REGION command_queue;
+    IWL_AX200_DMA_REGION command_data;
     IWL_AX200_DMA_REGION context_info_dma;
     IWL_AX200_DMA_SECTION runtime_dma[IWL_FW_MAX_SECTIONS];
     IWL_AX200_DMA_SECTION init_dma[IWL_FW_MAX_SECTIONS];
@@ -148,12 +154,17 @@ bool IwlAx200BuildContextInfo(const IWL_AX200_DEVICE* device,
 bool IwlAx200PrepareContext(IWL_AX200_DEVICE* device, bool runtime_image);
 void IwlAx200ReleaseContextDma(IWL_AX200_DEVICE* device);
 /* Publish context-info and start the Gen2 firmware loader. Polling consumes
- * bounded RX completions and returns their buffers to the free ring. Firmware
- * command submission and 802.11 data TX/RX are still separate unfinished work. */
+ * bounded RX completions and returns their buffers to the free ring. The
+ * bounded host-command TFD submitter is separate from 802.11 data TX/RX. */
 bool IwlAx200StartFirmware(IWL_AX200_DEVICE* device);
 bool IwlAx200PollFirmware(IWL_AX200_DEVICE* device);
-/* Read copied firmware RX events; this queue is not a command transport and
- * does not replace RX descriptor recycling. */
+/* Submit a bounded host command through the Gen2 command TFD ring. Returns
+ * its queue sequence; match that sequence in PopNotification() for the response.
+ * This does not implement 802.11 data TX or command-specific initialization. */
+bool IwlAx200SendCommand(IWL_AX200_DEVICE* device, uint8_t command,
+                         uint8_t group, const void* payload,
+                         size_t payload_length, uint16_t* sequence);
+/* Read copied firmware RX events/command responses. */
 bool IwlAx200PopNotification(IWL_AX200_DEVICE* device,
                               IWL_AX200_NOTIFICATION* notification);
 
