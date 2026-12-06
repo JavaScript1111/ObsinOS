@@ -4,12 +4,47 @@
 #include "types.h"
 #include "pci.h"
 #include "iwl_fw.h"
+#include "wifi_scan.h"
+#include "../net/iwl_gen2.h"
 
 #define IWL_AX200_DEVICE_ID 0x2723U
 #define IWL_AX200_VENDOR_ID 0x8086U
 #define IWL_AX200_RX_RING_ENTRIES 256U
 #define IWL_AX200_NOTIFICATION_QUEUE_DEPTH 16U
-#define IWL_AX200_NOTIFICATION_DATA_MAX 512U
+#define IWL_AX200_NOTIFICATION_DATA_MAX 1024U
+#define IWL_AX200_NVM_SECTION_COUNT 13U
+#define IWL_AX200_NVM_SECTION_MAX 8192U
+
+typedef enum {
+    IWL_AX200_NVM_IDLE = 0,
+    IWL_AX200_NVM_INIT_CFG_SEND,
+    IWL_AX200_NVM_INIT_CFG_WAIT,
+    IWL_AX200_NVM_READ_SEND,
+    IWL_AX200_NVM_READ_WAIT,
+    IWL_AX200_NVM_COMPLETE_SEND,
+    IWL_AX200_NVM_COMPLETE_WAIT,
+    IWL_AX200_NVM_PHY_CFG_SEND,
+    IWL_AX200_NVM_PHY_CFG_WAIT,
+    IWL_AX200_NVM_INIT_COMPLETE_WAIT,
+    IWL_AX200_NVM_READY,
+    IWL_AX200_NVM_FAILED
+} IWL_AX200_NVM_STATE;
+
+typedef enum {
+    IWL_AX200_SCAN_IDLE = 0,
+    IWL_AX200_SCAN_CONFIG_WAIT,
+    IWL_AX200_SCAN_REQUEST_WAIT,
+    IWL_AX200_SCAN_ACTIVE,
+    IWL_AX200_SCAN_COMPLETE,
+    IWL_AX200_SCAN_FAILED
+} IWL_AX200_SCAN_STATE;
+
+typedef struct {
+    WIFI_BSS_INFO bss;
+    int8_t rssi_dbm;
+} IWL_AX200_BSS_RESULT;
+
+#define IWL_AX200_SCAN_RESULT_LIMIT 24U
 
 typedef enum {
     IWL_AX200_DETACHED = 0,
@@ -84,6 +119,21 @@ typedef struct {
 } IWL_AX200_NOTIFICATION;
 
 typedef struct {
+    IWL_GEN2_TFD descriptors[IWL_GEN2_CMD_QUEUE_ENTRIES];
+    uint8_t command_buffers[IWL_GEN2_CMD_QUEUE_ENTRIES][IWL_GEN2_CMD_BUFFER_BYTES];
+} IWL_AX200_HOST_CMD_RING;
+
+_Static_assert(sizeof(IWL_AX200_HOST_CMD_RING) ==
+                   IWL_GEN2_CMD_QUEUE_ENTRIES *
+                       (IWL_GEN2_TFD_SLOT_BYTES + IWL_GEN2_CMD_BUFFER_BYTES),
+               "AX200 host command DMA ring layout mismatch");
+
+typedef void (*IWL_AX200_RX_FRAME_CALLBACK)(void* context,
+                                           const uint8_t* frame,
+                                           size_t frame_length,
+                                           int8_t rssi_dbm);
+
+typedef struct {
     const PCI_DEVICE_INFO* pci;
     volatile uint32_t* registers;
     uint64_t bar_physical;
@@ -94,10 +144,32 @@ typedef struct {
     bool context_dma_prepared;
     bool runtime_context_prepared;
     bool firmware_alive_notification_valid;
+    bool init_complete_notification_valid;
     uint16_t rx_read_index;
     uint16_t rx_write_index;
     uint16_t rx_write_index_actual;
     uint16_t firmware_alive_status;
+    uint16_t command_sequence_pending;
+    uint8_t command_write_index;
+    bool command_pending;
+    bool command_response_ready;
+    IWL_AX200_NOTIFICATION command_response;
+    uint64_t command_deadline_tick;
+    IWL_AX200_NVM_STATE nvm_state;
+    IWL_AX200_SCAN_STATE scan_state;
+    uint16_t scan_command_sequence;
+    uint32_t scan_uid;
+    uint8_t scan_complete_status;
+    bool scan_complete_notification_valid;
+    uint8_t scan_result_count;
+    IWL_AX200_BSS_RESULT scan_results[IWL_AX200_SCAN_RESULT_LIMIT];
+    IWL_AX200_RX_FRAME_CALLBACK rx_frame_callback;
+    void* rx_frame_context;
+    uint8_t nvm_section;
+    uint16_t nvm_offset;
+    uint16_t nvm_command_sequence;
+    uint16_t nvm_section_lengths[IWL_AX200_NVM_SECTION_COUNT];
+    uint8_t nvm_sections[IWL_AX200_NVM_SECTION_COUNT][IWL_AX200_NVM_SECTION_MAX];
     uint32_t rx_notification_count;
     uint32_t rx_malformed_count;
     uint32_t rx_notification_dropped;
@@ -152,10 +224,34 @@ void IwlAx200ReleaseContextDma(IWL_AX200_DEVICE* device);
  * command submission and 802.11 data TX/RX are still separate unfinished work. */
 bool IwlAx200StartFirmware(IWL_AX200_DEVICE* device);
 bool IwlAx200PollFirmware(IWL_AX200_DEVICE* device);
-/* Read copied firmware RX events; this queue is not a command transport and
- * does not replace RX descriptor recycling. */
+/* Read copied firmware RX events; RX descriptor recycling is independent of
+ * this bounded software notification queue. */
 bool IwlAx200PopNotification(IWL_AX200_DEVICE* device,
                               IWL_AX200_NOTIFICATION* notification);
+/* Submit one bounded firmware host command. This minimal transport permits one
+ * outstanding command and retires it on the matching firmware notification. */
+bool IwlAx200SubmitHostCommand(IWL_AX200_DEVICE* device,
+                                uint8_t command_id, uint8_t group_id,
+                                uint8_t version, const void* payload,
+                                size_t payload_length, uint16_t* sequence);
+bool IwlAx200TakeHostCommandResponse(IWL_AX200_DEVICE* device,
+                                      uint16_t sequence,
+                                      IWL_AX200_NOTIFICATION* response);
+/* Poll the bounded firmware NVM-cache read sequence after INIT ALIVE. */
+void IwlAx200ServiceNvmInit(IWL_AX200_DEVICE* device);
+bool IwlAx200GetNvmSection(const IWL_AX200_DEVICE* device, uint8_t section,
+                           const uint8_t** data, size_t* length);
+/* Start one passive 2.4 GHz scan; firmware must advertise scan-cfg v5 and
+ * UMAC scan-request v12. Results are bounded and available via indexed copy. */
+bool IwlAx200StartPassiveScan(IWL_AX200_DEVICE* device);
+void IwlAx200ServiceScan(IWL_AX200_DEVICE* device);
+void IwlAx200SetRxFrameCallback(IWL_AX200_DEVICE* device,
+                                IWL_AX200_RX_FRAME_CALLBACK callback,
+                                void* context);
+IWL_AX200_SCAN_STATE IwlAx200GetScanState(const IWL_AX200_DEVICE* device);
+size_t IwlAx200GetScanResultCount(const IWL_AX200_DEVICE* device);
+bool IwlAx200GetScanResult(const IWL_AX200_DEVICE* device, size_t index,
+                           IWL_AX200_BSS_RESULT* result);
 
 uint32_t IwlAx200ReadCsr(const IWL_AX200_DEVICE* device, uint32_t offset);
 IWL_AX200_STATE IwlAx200GetState(const IWL_AX200_DEVICE* device);

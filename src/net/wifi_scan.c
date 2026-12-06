@@ -120,6 +120,10 @@ bool WifiParseBssFrame(const uint8_t* frame, size_t length, WIFI_BSS_INFO* resul
             if (!parse_rsn(frame + offset, element_length, &parsed.wpa2_psk_ccmp))
                 return false;
             parsed.has_rsn = true;
+            parsed.rsn_ie[0] = id;
+            parsed.rsn_ie[1] = (uint8_t)element_length;
+            memcpy(parsed.rsn_ie + 2U, frame + offset, element_length);
+            parsed.rsn_ie_length = (uint16_t)(element_length + 2U);
         }
         offset += element_length;
     }

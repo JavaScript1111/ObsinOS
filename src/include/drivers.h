@@ -3,6 +3,7 @@
 
 #include "types.h"
 #include "limine.h"
+#include "wifi_scan.h"
 
 #define OBSIN_KEY_NONE   0x0000
 #define OBSIN_KEY_UP     0x0100
@@ -70,6 +71,17 @@ void DrvWifiPoll(void);
 bool DrvWifiAx200Present(void);
 bool DrvWifiGetAx200Firmware(const uint8_t** data, size_t* size);
 const char* DrvWifiAx200Status(void);
+bool DrvWifiStartPassiveScan(void);
+bool DrvWifiStationStartScan(void* context);
+size_t DrvWifiScanResultCount(void);
+bool DrvWifiGetScanResult(size_t index, WIFI_BSS_INFO* bss,
+                          int8_t* rssi_dbm);
+int DrvWifiScanState(void);
+bool DrvWifiScanFinished(bool* success);
+struct WIFI_STATION;
+/* Copy a completed AX200 scan into an active station coordinator scan cache. */
+bool DrvWifiImportScanResults(struct WIFI_STATION* station);
+bool DrvWifiBindStationRx(struct WIFI_STATION* station);
 bool DrvNetGetMac(uint8_t mac[6]);
 bool DrvNetSendFrame(const void* frame, uint16_t length);
 bool DrvNetReceiveFrame(void* frame, uint16_t capacity, uint16_t* length);
