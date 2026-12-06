@@ -42,7 +42,7 @@ IMG_PART_SECTORS := $(shell echo $$(( ($(IMG_SIZE_MIB) - 2) * 2048 )))
 IMG_PART_END := $(shell echo $$(( $(IMG_PART_START) + $(IMG_PART_SECTORS) - 1 )))
 IMG_PART_OFFSET := $(shell echo $$(( $(IMG_PART_START) * 512 )))
 
-.PHONY: all deps linux-iwlwifi-ref elf iso iso-nettest hdd run qemu-internet-test test test-http-url test-http-response test-wpa2 test-iwl-fw test-iwl-ctx-map test-iwl-hcmd test-iwl-scan-cmd test-wifi-scan test-wifi-station-scan test-wifi-mgmt test-wifi-link test-dma-pmm test-c-subset test-wifi clean
+.PHONY: all deps linux-iwlwifi-ref elf iso iso-nettest hdd run qemu-internet-test test test-http-url test-http-response test-wpa2 test-iwl-fw test-iwl-ctx-map test-iwl-hcmd test-iwl-scan-cmd test-iwl-tx test-wifi-scan test-wifi-station-scan test-wifi-mgmt test-wifi-link test-dma-pmm test-c-subset test-wifi clean
 
 all: elf
 
@@ -171,9 +171,9 @@ test-iwl-fw: $(TARGET_ELF) tests/iwl_fw_vectors.c
 		src/drivers/iwl_fw.c -o build/test-iwl-fw
 	build/test-iwl-fw
 
-test-iwl-ctx-map: tests/iwl_ctx_map_vectors.c src/drivers/iwl_ax200.c src/net/iwl_umac_scan.c src/net/wifi_scan.c
+test-iwl-ctx-map: tests/iwl_ctx_map_vectors.c src/drivers/iwl_ax200.c src/net/iwl_umac_scan.c src/net/iwl_tx.c src/net/wifi_scan.c
 	$(CC) -std=c11 -O2 -Isrc/include -Isrc/net -Ivendor/limine tests/iwl_ctx_map_vectors.c \
-		src/drivers/iwl_ax200.c src/net/iwl_hcmd.c \
+		src/drivers/iwl_ax200.c src/net/iwl_hcmd.c src/net/iwl_tx.c \
 		src/net/iwl_umac_scan.c src/net/wifi_scan.c -o build/test-iwl-ctx-map
 	build/test-iwl-ctx-map
 
@@ -189,6 +189,13 @@ test-iwl-scan-cmd: tests/iwl_scan_cmd_vectors.c src/net/iwl_umac_scan.c src/net/
 		tests/iwl_scan_cmd_vectors.c src/net/iwl_umac_scan.c \
 		src/net/wifi_scan.c -o build/test-iwl-scan-cmd
 	build/test-iwl-scan-cmd
+
+test-iwl-tx: tests/iwl_tx_vectors.c src/net/iwl_tx.c src/net/iwl_tx.h src/include/wifi_mgmt.h
+	@mkdir -p build
+	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -Isrc/include -Isrc/net \
+		tests/iwl_tx_vectors.c src/net/iwl_tx.c src/net/wifi_mgmt.c \
+		-o build/test-iwl-tx
+	build/test-iwl-tx
 
 test-wifi-scan: tests/wifi_scan_vectors.c src/net/wifi_scan.c
 	$(CC) -std=c11 -O2 -Isrc/include tests/wifi_scan_vectors.c \
@@ -238,7 +245,7 @@ test-http-response: tests/http_response_vectors.c src/net/http_response.c src/ne
 		tests/http_response_vectors.c src/net/http_response.c -o build/test-http-response
 	build/test-http-response
 
-test-wifi: test-wpa2 test-iwl-fw test-iwl-ctx-map test-iwl-hcmd test-iwl-scan-cmd test-wifi-scan test-wifi-station-scan test-wifi-mgmt test-wifi-link test-dma-pmm
+test-wifi: test-wpa2 test-iwl-fw test-iwl-ctx-map test-iwl-hcmd test-iwl-scan-cmd test-iwl-tx test-wifi-scan test-wifi-station-scan test-wifi-mgmt test-wifi-link test-dma-pmm
 
 test: test-wifi test-c-subset test-http-url test-http-response
 

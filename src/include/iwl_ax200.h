@@ -14,6 +14,8 @@
 #define IWL_AX200_NOTIFICATION_DATA_MAX 1024U
 #define IWL_AX200_NVM_SECTION_COUNT 13U
 #define IWL_AX200_NVM_SECTION_MAX 8192U
+#define IWL_AX200_TX_QUEUE_ENTRIES 16U
+#define IWL_AX200_TX_QUEUE_ID_LIMIT 512U
 
 typedef enum {
     IWL_AX200_NVM_IDLE = 0,
@@ -185,7 +187,15 @@ typedef struct {
     IWL_AX200_DMA_REGION rx_status;
     IWL_AX200_DMA_REGION rx_buffers;
     IWL_AX200_DMA_REGION command_queue;
+    IWL_AX200_DMA_REGION tx_queue_tfd;
+    IWL_AX200_DMA_REGION tx_queue_byte_count;
     IWL_AX200_DMA_REGION context_info_dma;
+    bool tx_queue_alloc_pending;
+    bool tx_queue_allocated;
+    bool tx_queue_alloc_failed;
+    uint16_t tx_queue_command_sequence;
+    uint16_t tx_queue_id;
+    uint16_t tx_queue_write_pointer;
     IWL_AX200_DMA_SECTION runtime_dma[IWL_FW_MAX_SECTIONS];
     IWL_AX200_DMA_SECTION init_dma[IWL_FW_MAX_SECTIONS];
 } IWL_AX200_DEVICE;
@@ -221,7 +231,7 @@ bool IwlAx200PrepareContext(IWL_AX200_DEVICE* device, bool runtime_image);
 void IwlAx200ReleaseContextDma(IWL_AX200_DEVICE* device);
 /* Publish context-info and start the Gen2 firmware loader. Polling consumes
  * bounded RX completions and returns their buffers to the free ring. Firmware
- * command submission and 802.11 data TX/RX are still separate unfinished work. */
+ * 802.11 frame transmission and receive-data delivery remain unfinished. */
 bool IwlAx200StartFirmware(IWL_AX200_DEVICE* device);
 bool IwlAx200PollFirmware(IWL_AX200_DEVICE* device);
 /* Read copied firmware RX events; RX descriptor recycling is independent of
@@ -237,6 +247,17 @@ bool IwlAx200SubmitHostCommand(IWL_AX200_DEVICE* device,
 bool IwlAx200TakeHostCommandResponse(IWL_AX200_DEVICE* device,
                                       uint16_t sequence,
                                       IWL_AX200_NOTIFICATION* response);
+/* Allocate DMA backing for a single 16-entry management TX queue and send its
+ * SCD_QUEUE_CONFIG_CMD v3 ADD request. The caller must supply a valid firmware
+ * command version and station mask; this does not yet transmit MPDUs. */
+bool IwlAx200StartManagementTxQueue(IWL_AX200_DEVICE* device,
+                                     uint32_t station_mask, uint8_t tid,
+                                     uint8_t command_version,
+                                     uint16_t* sequence);
+/* Consume the matching SCD queue-allocation response and retain the firmware
+ * assigned queue ID/write pointer. DMA stays pinned on malformed/error replies. */
+bool IwlAx200CompleteManagementTxQueue(IWL_AX200_DEVICE* device,
+                                        uint16_t sequence);
 /* Poll the bounded firmware NVM-cache read sequence after INIT ALIVE. */
 void IwlAx200ServiceNvmInit(IWL_AX200_DEVICE* device);
 bool IwlAx200GetNvmSection(const IWL_AX200_DEVICE* device, uint8_t section,

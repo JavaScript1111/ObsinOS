@@ -4,6 +4,7 @@
 #include "../include/rtl.h"
 #include "../net/iwl_hcmd.h"
 #include "../net/iwl_umac_scan.h"
+#include "../net/iwl_tx.h"
 
 #define IWL_CSR_WINDOW_SIZE 0x2000U
 #define IWL_CSR_RFH_Q0_FRBDCB_WIDX_TRG 0x1C80U
@@ -396,7 +397,9 @@ void IwlAx200ReleaseContextDma(IWL_AX200_DEVICE* device) {
     }
     IWL_AX200_DMA_REGION* regions[] = {
         &device->rx_free_ring, &device->rx_used_ring, &device->rx_status,
-        &device->rx_buffers, &device->command_queue, &device->context_info_dma
+        &device->rx_buffers, &device->command_queue,
+        &device->tx_queue_tfd, &device->tx_queue_byte_count,
+        &device->context_info_dma
     };
     for (size_t i = 0; i < sizeof(regions) / sizeof(regions[0]); ++i) {
         if (regions[i]->physical && regions[i]->page_count)
@@ -404,6 +407,12 @@ void IwlAx200ReleaseContextDma(IWL_AX200_DEVICE* device) {
         memset(regions[i], 0, sizeof(*regions[i]));
     }
     device->context_dma_prepared = false;
+    device->tx_queue_alloc_pending = false;
+    device->tx_queue_allocated = false;
+    device->tx_queue_alloc_failed = false;
+    device->tx_queue_command_sequence = 0;
+    device->tx_queue_id = 0;
+    device->tx_queue_write_pointer = 0;
     if (device->state == IWL_AX200_CONTEXT_READY)
         device->state = IWL_AX200_FIRMWARE_STAGED;
 }
@@ -746,6 +755,105 @@ bool IwlAx200TakeHostCommandResponse(IWL_AX200_DEVICE* device,
     *response = device->command_response;
     memset(&device->command_response, 0, sizeof(device->command_response));
     device->command_response_ready = false;
+    return true;
+}
+
+static void iwl_release_tx_queue_dma(IWL_AX200_DEVICE* device) {
+    IWL_AX200_DMA_REGION* regions[] = {
+        &device->tx_queue_tfd, &device->tx_queue_byte_count
+    };
+    for (size_t i = 0; i < sizeof(regions) / sizeof(regions[0]); ++i) {
+        if (regions[i]->physical && regions[i]->page_count)
+            MmFreeContiguousPages(regions[i]->physical, regions[i]->page_count);
+        memset(regions[i], 0, sizeof(*regions[i]));
+    }
+}
+
+bool IwlAx200StartManagementTxQueue(IWL_AX200_DEVICE* device,
+                                     uint32_t station_mask, uint8_t tid,
+                                     uint8_t command_version,
+                                     uint16_t* sequence) {
+    if (sequence) *sequence = 0;
+    if (!device || !sequence ||
+        device->state != IWL_AX200_FIRMWARE_ALIVE ||
+        !device->firmware_alive_notification_valid ||
+        (command_version != 3U && command_version != 4U) ||
+        device->tx_queue_alloc_pending || device->tx_queue_allocated ||
+        device->tx_queue_alloc_failed ||
+        device->tx_queue_tfd.physical ||
+        device->tx_queue_byte_count.physical)
+        return false;
+
+    const uint32_t tfd_bytes =
+        IWL_AX200_TX_QUEUE_ENTRIES * IWL_GEN2_TFD_SLOT_BYTES;
+    const uint32_t bc_bytes = IWL_AX200_TX_QUEUE_ENTRIES * sizeof(uint16_t);
+    if (!iwl_allocate_dma_region(&device->tx_queue_tfd, tfd_bytes) ||
+        !iwl_allocate_dma_region(&device->tx_queue_byte_count, bc_bytes)) {
+        iwl_release_tx_queue_dma(device);
+        return false;
+    }
+
+    memset((void*)(uintptr_t)(device->tx_queue_tfd.physical + MmGetHhdmOffset()),
+           0, tfd_bytes);
+    memset((void*)(uintptr_t)(device->tx_queue_byte_count.physical +
+                              MmGetHhdmOffset()), 0, bc_bytes);
+
+    uint8_t payload[IWL_TXQ_CONFIG_ADD_BYTES];
+    if (!IwlTxqBuildAddCommandV3(payload, sizeof(payload), station_mask, tid,
+                                 IWL_AX200_TX_QUEUE_ENTRIES, 0,
+                                 device->tx_queue_byte_count.physical,
+                                 device->tx_queue_tfd.physical)) {
+        iwl_release_tx_queue_dma(device);
+        return false;
+    }
+
+    uint16_t command_sequence = 0;
+    if (!IwlAx200SubmitHostCommand(device, IWL_TXQ_CONFIG_COMMAND_ID,
+                                   IWL_TXQ_CONFIG_GROUP_ID, command_version,
+                                   payload, sizeof(payload),
+                                   &command_sequence)) {
+        iwl_release_tx_queue_dma(device);
+        return false;
+    }
+    device->tx_queue_command_sequence = command_sequence;
+    device->tx_queue_alloc_pending = true;
+    *sequence = command_sequence;
+    return true;
+}
+
+bool IwlAx200CompleteManagementTxQueue(IWL_AX200_DEVICE* device,
+                                        uint16_t sequence) {
+    if (!device || !device->tx_queue_alloc_pending ||
+        sequence != device->tx_queue_command_sequence)
+        return false;
+
+    IWL_AX200_NOTIFICATION response;
+    if (!IwlAx200TakeHostCommandResponse(device, sequence, &response))
+        return false;
+    device->tx_queue_alloc_pending = false;
+
+    /* The firmware owns both DMA regions after the ADD was submitted. Keep
+     * them pinned even on a malformed/error response; freeing them here could
+     * leave firmware DMA pointed into recycled memory. */
+    if (response.command != IWL_TXQ_CONFIG_COMMAND_ID ||
+        response.group != IWL_TXQ_CONFIG_GROUP_ID ||
+        response.payload_truncated || response.payload_length != 8U) {
+        device->tx_queue_alloc_failed = true;
+        return false;
+    }
+    uint16_t queue_id = iwl_read_le16(response.payload);
+    uint16_t flags = iwl_read_le16(response.payload + 2U);
+    uint16_t write_pointer = iwl_read_le16(response.payload + 4U);
+    uint16_t reserved = iwl_read_le16(response.payload + 6U);
+    if (flags != 0 || reserved != 0 ||
+        queue_id >= IWL_AX200_TX_QUEUE_ID_LIMIT) {
+        device->tx_queue_alloc_failed = true;
+        return false;
+    }
+    device->tx_queue_id = queue_id;
+    device->tx_queue_write_pointer =
+        (uint16_t)(write_pointer & (IWL_AX200_TX_QUEUE_ENTRIES - 1U));
+    device->tx_queue_allocated = true;
     return true;
 }
 
