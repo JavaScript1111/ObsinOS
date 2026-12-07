@@ -4,10 +4,13 @@
 #include "../include/ps.h"
 #include "../include/fs.h"
 #include "../include/rtl.h"
+#include "../include/drivers.h"
+#include "../include/wifi_station.h"
 #include "../net/http.h"
 
 #define TASKBAR_HEIGHT 44
 #define USER_APP_COUNT 8
+#define WIFI_SCAN_DISPLAY_MAX 6U
 #define WALLPAPER_WIDTH 640
 #define WALLPAPER_HEIGHT 360
 #define WALLPAPER_BYTES (WALLPAPER_WIDTH * WALLPAPER_HEIGHT * 4U)
@@ -121,7 +124,10 @@ static lv_obj_t* g_tray_sound = NULL;
 static lv_obj_t* g_tray_network = NULL;
 static lv_obj_t* g_network_label = NULL;
 static lv_obj_t* g_network_message = NULL;
+static lv_obj_t* g_network_wifi_scan_label = NULL;
 static lv_obj_t* g_network_notice = NULL;
+static WIFI_STATION g_ax200_scan_station;
+static bool g_ax200_scan_station_initialized = false;
 static bool g_internet_check_pending = false;
 static bool g_internet_check_result_shown = false;
 static lv_obj_t* g_root_access_window = NULL;
@@ -1292,6 +1298,109 @@ static void internet_check_cb(lv_event_t* e) {
     }
 }
 
+static size_t wifi_scan_append(char* output, size_t capacity, size_t used,
+                               const char* text) {
+    if (!output || !text || used >= capacity) return used;
+    while (*text && used + 1U < capacity) output[used++] = *text++;
+    output[used] = '\0';
+    return used;
+}
+
+static void wifi_scan_refresh_label(bool success) {
+    static char text[1536];
+    if (!g_network_wifi_scan_label) return;
+    text[0] = '\0';
+    size_t used = 0;
+    if (!success) {
+        lv_label_set_text(g_network_wifi_scan_label,
+                          "Scan failed. Firmware or radio behavior is unverified.");
+        return;
+    }
+
+    size_t total = g_ax200_scan_station_initialized
+        ? g_ax200_scan_station.scan_count : 0;
+    if (total == 0) {
+        lv_label_set_text(g_network_wifi_scan_label,
+                          "Scan complete: no APs reported.");
+        return;
+    }
+    size_t count = total;
+    if (count > WIFI_SCAN_DISPLAY_MAX) {
+        char summary[48];
+        int written = snprintf(summary, sizeof(summary),
+                               "Showing %u of %u APs:\n",
+                               (unsigned)WIFI_SCAN_DISPLAY_MAX,
+                               (unsigned)total);
+        if (written > 0)
+            used = wifi_scan_append(text, sizeof(text), used, summary);
+        count = WIFI_SCAN_DISPLAY_MAX;
+    }
+
+    for (size_t i = 0; i < count && used + 8U < sizeof(text); ++i) {
+        const WIFI_STATION_SCAN_RESULT* result =
+            &g_ax200_scan_station.scan_results[i];
+        const WIFI_BSS_INFO* bss = &result->bss;
+        int8_t rssi = result->rssi_dbm;
+        char prefix[24];
+        int written = snprintf(prefix, sizeof(prefix), "%u. ",
+                               (unsigned)(i + 1U));
+        if (written < 0) continue;
+        used = wifi_scan_append(text, sizeof(text), used, prefix);
+        if (bss->ssid_length == 0) {
+            used = wifi_scan_append(text, sizeof(text), used, "<hidden>");
+        } else {
+            for (uint8_t j = 0; j < bss->ssid_length &&
+                                used + 1U < sizeof(text); ++j) {
+                uint8_t ch = bss->ssid[j];
+                text[used++] = (ch >= 0x20U && ch <= 0x7EU)
+                    ? (char)ch : '?';
+            }
+            text[used] = '\0';
+        }
+        char suffix[48];
+        written = snprintf(suffix, sizeof(suffix), "  %d dBm  %s\n",
+                           (int)rssi,
+                           bss->wpa2_psk_ccmp ? "WPA2-PSK" :
+                           (bss->privacy ? "secured" : "open"));
+        if (written > 0)
+            used = wifi_scan_append(text, sizeof(text), used, suffix);
+    }
+    lv_label_set_text(g_network_wifi_scan_label,
+                      used ? text : "Scan complete: no displayable APs.");
+}
+
+static bool wifi_scan_station_init(void) {
+    if (g_ax200_scan_station_initialized) return true;
+    WIFI_STATION_RADIO_OPS radio = {0};
+    radio.start_scan = DrvWifiStationStartScan;
+    const uint8_t scan_only_mac[6] = {0};
+    if (!WifiStationInit(&g_ax200_scan_station, scan_only_mac, &radio, NULL) ||
+        !DrvWifiBindStationRx(&g_ax200_scan_station))
+        return false;
+    g_ax200_scan_station_initialized = true;
+    return true;
+}
+
+static void wifi_scan_cb(lv_event_t* e) {
+    UNUSED(e);
+    if (!DrvWifiAx200Present()) {
+        if (g_network_wifi_scan_label)
+            lv_label_set_text(g_network_wifi_scan_label,
+                              "Intel AX200 is not detected.");
+        return;
+    }
+    if (!wifi_scan_station_init() ||
+        !WifiStationStartScan(&g_ax200_scan_station)) {
+        if (g_network_wifi_scan_label)
+            lv_label_set_text(g_network_wifi_scan_label,
+                "Could not start scan. Check firmware/NVM state and command versions.");
+        return;
+    }
+    if (g_network_wifi_scan_label)
+        lv_label_set_text(g_network_wifi_scan_label,
+                          "Passive scan running on 2.4 GHz channels 1–13...");
+}
+
 static void network_notice_close_cb(lv_event_t* e) {
     UNUSED(e);
     if (g_network_notice) lv_obj_add_flag(g_network_notice, LV_OBJ_FLAG_HIDDEN);
@@ -1530,7 +1639,7 @@ void GuiInit(void) {
     lv_obj_center(g_network_label);
 
     g_network_notice = lv_obj_create(g_desktop);
-    lv_obj_set_size(g_network_notice, 380, 164);
+    lv_obj_set_size(g_network_notice, 380, 300);
     lv_obj_center(g_network_notice);
     set_vertical_gradient(g_network_notice, TASKBAR_GRAD_COLOR, TASKBAR_COLOR);
     lv_obj_set_style_bg_opa(g_network_notice, LV_OPA_COVER, 0);
@@ -1553,19 +1662,39 @@ void GuiInit(void) {
     lv_obj_add_flag(network_titlebar, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(network_titlebar, network_notice_drag_cb, LV_EVENT_PRESSED, NULL);
     lv_obj_t* network_title = lv_label_create(network_titlebar);
-    lv_label_set_text(network_title, "Wired network status — drag to move");
+    lv_label_set_text(network_title, "Network status and Wi-Fi scan — drag to move");
     lv_obj_set_style_text_color(network_title, lv_color_hex(0xFFFFFF), 0);
     lv_obj_set_pos(network_title, 4, 2);
     g_network_message = lv_label_create(g_network_notice);
     lv_label_set_text(g_network_message,
-        "QEMU e1000 provides virtual wired networking through host NAT. A DHCP lease alone does not prove Internet access. Use Test Internet to check DNS and verified HTTPS. AX200 Wi-Fi is not implemented.");
+        "QEMU e1000 uses host NAT. AX200 offers an experimental passive scan only; radio startup and scan results are not hardware-verified. No Wi-Fi association or Internet path is available yet.");
     lv_label_set_long_mode(g_network_message, LV_LABEL_LONG_WRAP);
     lv_obj_set_width(g_network_message, 348);
+    lv_obj_set_height(g_network_message, 48);
     lv_obj_set_style_text_color(g_network_message, lv_color_hex(pal->text_dim), 0);
     lv_obj_set_pos(g_network_message, 4, 32);
 
+    g_network_wifi_scan_label = lv_label_create(g_network_notice);
+    lv_obj_set_pos(g_network_wifi_scan_label, 4, 86);
+    lv_obj_set_size(g_network_wifi_scan_label, 348, 154);
+    lv_label_set_long_mode(g_network_wifi_scan_label, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_font(g_network_wifi_scan_label, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_color(g_network_wifi_scan_label, lv_color_hex(pal->text), 0);
+    lv_label_set_text(g_network_wifi_scan_label,
+                      "Choose Scan Wi-Fi to request a passive 2.4 GHz scan.");
+
+    lv_obj_t* wifi_scan_button = GuiCreateButton(g_network_notice);
+    lv_obj_set_pos(wifi_scan_button, 4, 254);
+    lv_obj_set_size(wifi_scan_button, 118, 30);
+    style_taskbar_control(wifi_scan_button, 0x315A9B, 0x234477, 6);
+    lv_obj_add_event_cb(wifi_scan_button, wifi_scan_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t* wifi_scan_button_label = lv_label_create(wifi_scan_button);
+    lv_label_set_text(wifi_scan_button_label, "Scan Wi-Fi");
+    lv_obj_set_style_text_color(wifi_scan_button_label, lv_color_hex(pal->text), 0);
+    lv_obj_center(wifi_scan_button_label);
+
     lv_obj_t* network_test = GuiCreateButton(g_network_notice);
-    lv_obj_set_pos(network_test, 164, 116);
+    lv_obj_set_pos(network_test, 132, 254);
     lv_obj_set_size(network_test, 104, 30);
     style_taskbar_control(network_test, 0x315A9B, 0x234477, 6);
     lv_obj_add_event_cb(network_test, internet_check_cb, LV_EVENT_CLICKED, NULL);
@@ -1575,7 +1704,7 @@ void GuiInit(void) {
     lv_obj_center(network_test_label);
 
     lv_obj_t* network_close = GuiCreateButton(g_network_notice);
-    lv_obj_set_pos(network_close, 276, 116);
+    lv_obj_set_pos(network_close, 244, 254);
     lv_obj_set_size(network_close, 76, 30);
     style_taskbar_control(network_close, 0x333333, 0x242424, 6);
     lv_obj_add_event_cb(network_close, network_notice_close_cb, LV_EVENT_CLICKED, NULL);
@@ -1854,6 +1983,13 @@ void GuiTask(void) {
     if (mouse.right_button && !last_right_button) desktop_context_right_click();
     last_right_button = mouse.right_button;
     uint64_t sec = now_ms / 1000ULL;
+    bool wifi_scan_success = false;
+    if (g_ax200_scan_station_initialized &&
+        g_ax200_scan_station.scan_active &&
+        DrvWifiScanFinished(&wifi_scan_success) &&
+        DrvWifiImportScanResults(&g_ax200_scan_station))
+        wifi_scan_refresh_label(wifi_scan_success);
+
     if (sec != last_sec) {
         last_sec = sec;
         OBSIN_TIME tm;
@@ -1894,11 +2030,11 @@ void GuiTask(void) {
             if (g_network_message) {
                 if (firmware_ready)
                     lv_label_set_text_fmt(g_network_message,
-                        "Intel AX200: %llu-byte firmware, state: %s. Scanning, connection, and Internet over Wi-Fi are not available yet; e1000 remains the working network path.",
+                        "Intel AX200: %llu-byte firmware, state: %s. Passive scan is experimental and unverified; association/data and Internet over Wi-Fi are unavailable. e1000 remains the wired path.",
                         (unsigned long long)firmware_size, ax200_status);
                 else
                     lv_label_set_text_fmt(g_network_message,
-                        "Intel AX200 detected; state: %s. Add the API-77 firmware module to attempt radio startup. Wi-Fi scanning and connection are not available yet.",
+                        "Intel AX200 detected; state: %s. Add the API-77 firmware module to attempt radio startup. Wi-Fi scan requires firmware/NVM init; association is not implemented.",
                         ax200_status);
             }
         } else {

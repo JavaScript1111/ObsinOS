@@ -2,6 +2,9 @@
 #include "../include/mm.h"
 #include "../include/hal.h"
 #include "../include/rtl.h"
+#include "../net/iwl_hcmd.h"
+#include "../net/iwl_umac_scan.h"
+#include "../net/iwl_tx.h"
 
 #define IWL_CSR_WINDOW_SIZE 0x2000U
 #define IWL_CSR_RFH_Q0_FRBDCB_WIDX_TRG 0x1C80U
@@ -10,6 +13,7 @@
 #define IWL_CSR_HW_REV 0x028U
 #define IWL_CSR_GIO_REG 0x03CU
 #define IWL_CSR_MBOX_SET_REG 0x088U
+#define IWL_CSR_HBUS_TARG_WRPTR 0x060U
 #define IWL_CSR_INT 0x008U
 #define IWL_CSR_INT_MASK 0x00CU
 #define IWL_CSR_CTXT_INFO_BA 0x040U
@@ -45,13 +49,16 @@
 #define IWL_CONTEXT_INFO_TFD_FORMAT_LONG 0x0100U
 #define IWL_CONTEXT_INFO_RB_SIZE_4K 0x4U
 #define IWL_CONTEXT_INFO_RX_QUEUE_LOG2 8U
-#define IWL_AX200_CMD_QUEUE_ENTRIES 32U
+#define IWL_AX200_CMD_QUEUE_ENTRIES IWL_HCMD_QUEUE_ENTRIES
 #define IWL_AX200_CMD_QUEUE_LOG2 5U
 #define IWL_CONTEXT_INFO_CMD_QUEUE_SIZE_CB (IWL_AX200_CMD_QUEUE_LOG2 - 3U)
 #define IWL_AX200_RX_FREE_DESC_BYTES (IWL_AX200_RX_RING_ENTRIES * 8U)
 #define IWL_AX200_RX_USED_DESC_BYTES (IWL_AX200_RX_RING_ENTRIES * 4U)
 #define IWL_AX200_RX_STATUS_BYTES 12U
-#define IWL_AX200_CMD_TFD_BYTES (IWL_AX200_CMD_QUEUE_ENTRIES * 256U)
+#define IWL_AX200_CMD_TFD_BYTES (sizeof(((IWL_AX200_HOST_CMD_RING*)0)->descriptors))
+#define IWL_AX200_CMD_BUFFER_BYTES (sizeof(((IWL_AX200_HOST_CMD_RING*)0)->command_buffers))
+#define IWL_AX200_CMD_STORAGE_BYTES sizeof(IWL_AX200_HOST_CMD_RING)
+#define IWL_HOST_COMMAND_TIMEOUT_MS 5000ULL
 #define IWL_RX_FRAME_INVALID 0x55550000U
 #define IWL_RX_FRAME_SIZE_MASK 0x00003FFFU
 #define IWL_RX_FRAME_ALIGN 0x40U
@@ -60,9 +67,34 @@
 #define IWL_ALIVE_STATUS_ERR 0xDEADU
 #define IWL_ALIVE_STATUS_OK 0xCAFEU
 #define IWL_ALIVE_FLAG_RFKILL 0x0001U
+#define IWL_INIT_EXTENDED_CFG_CMD_ID 0x03U
+#define IWL_INIT_EXTENDED_CFG_GROUP 0x00U
+#define IWL_INIT_COMPLETE_NOTIFICATION_ID 0x04U
+#define IWL_PHY_CONFIGURATION_CMD_ID 0x6AU
+#define IWL_PHY_CONFIGURATION_GROUP 0x00U
+#define IWL_SCAN_CFG_CMD_ID 0x0CU
+#define IWL_SCAN_REQ_UMAC_CMD_ID 0x0DU
+#define IWL_SCAN_GROUP 0x01U
+#define IWL_SCAN_COMPLETE_NOTIFICATION_ID 0x0FU
+#define IWL_RX_MPDU_NOTIFICATION_ID 0xC1U
+#define IWL_SCAN_COMPLETE_STATUS_SUCCESS 1U
+#define IWL_AX200_RX_FRAME_MAX_BYTES 2304U
+#define IWL_INIT_EXTENDED_CFG_NVM_FLAG (1U << 1)
+#define IWL_NVM_ACCESS_CMD_ID 0x88U
+#define IWL_NVM_ACCESS_GROUP 0x0CU
+#define IWL_NVM_ACCESS_COMPLETE_ID 0x00U
+#define IWL_NVM_READ_CHUNK 512U
+#define IWL_NVM_READ_SUCCESS 0U
+#define IWL_NVM_READ_INVALID_ADDRESS 1U
+
+static uint16_t iwl_read_le16(const volatile uint8_t* bytes);
+static uint32_t iwl_read_le32(const volatile uint8_t* bytes);
 
 _Static_assert(sizeof(IWL_AX200_CONTEXT_INFO) == 1792U,
                "Linux Gen2 context-info layout mismatch");
+_Static_assert((1U << (IWL_CONTEXT_INFO_CMD_QUEUE_SIZE_CB + 3U)) ==
+                   IWL_AX200_CMD_QUEUE_ENTRIES,
+               "AX200 context command-ring depth does not match its DMA ring");
 
 static void iwl_pause(void) {
     __asm__ volatile("pause" ::: "memory");
@@ -365,7 +397,9 @@ void IwlAx200ReleaseContextDma(IWL_AX200_DEVICE* device) {
     }
     IWL_AX200_DMA_REGION* regions[] = {
         &device->rx_free_ring, &device->rx_used_ring, &device->rx_status,
-        &device->rx_buffers, &device->command_queue, &device->context_info_dma
+        &device->rx_buffers, &device->command_queue,
+        &device->tx_queue_tfd, &device->tx_queue_byte_count,
+        &device->context_info_dma
     };
     for (size_t i = 0; i < sizeof(regions) / sizeof(regions[0]); ++i) {
         if (regions[i]->physical && regions[i]->page_count)
@@ -373,6 +407,12 @@ void IwlAx200ReleaseContextDma(IWL_AX200_DEVICE* device) {
         memset(regions[i], 0, sizeof(*regions[i]));
     }
     device->context_dma_prepared = false;
+    device->tx_queue_alloc_pending = false;
+    device->tx_queue_allocated = false;
+    device->tx_queue_alloc_failed = false;
+    device->tx_queue_command_sequence = 0;
+    device->tx_queue_id = 0;
+    device->tx_queue_write_pointer = 0;
     if (device->state == IWL_AX200_CONTEXT_READY)
         device->state = IWL_AX200_FIRMWARE_STAGED;
 }
@@ -392,7 +432,7 @@ bool IwlAx200PrepareContext(IWL_AX200_DEVICE* device, bool runtime_image) {
         !iwl_allocate_dma_region(&device->rx_buffers,
                                  IWL_AX200_RX_RING_ENTRIES * PAGE_SIZE) ||
         !iwl_allocate_dma_region(&device->command_queue,
-                                 IWL_AX200_CMD_TFD_BYTES) ||
+                                 IWL_AX200_CMD_STORAGE_BYTES) ||
         !iwl_allocate_dma_region(&device->context_info_dma,
                                  sizeof(IWL_AX200_CONTEXT_INFO)))
         goto fail;
@@ -424,6 +464,26 @@ bool IwlAx200PrepareContext(IWL_AX200_DEVICE* device, bool runtime_image) {
     device->rx_write_index = IWL_AX200_RX_RING_ENTRIES - 1U;
     device->rx_write_index_actual = 0;
     device->firmware_alive_status = 0;
+    device->init_complete_notification_valid = false;
+    device->command_sequence_pending = 0;
+    device->command_write_index = 0;
+    device->command_pending = false;
+    device->command_response_ready = false;
+    memset(&device->command_response, 0, sizeof(device->command_response));
+    device->command_deadline_tick = 0;
+    device->nvm_state = IWL_AX200_NVM_IDLE;
+    device->scan_state = IWL_AX200_SCAN_IDLE;
+    device->scan_command_sequence = 0;
+    device->scan_uid = 0;
+    device->scan_complete_status = 0;
+    device->scan_complete_notification_valid = false;
+    device->scan_result_count = 0;
+    memset(device->scan_results, 0, sizeof(device->scan_results));
+    device->nvm_section = 0;
+    device->nvm_offset = 0;
+    device->nvm_command_sequence = 0;
+    memset(device->nvm_section_lengths, 0, sizeof(device->nvm_section_lengths));
+    memset(device->nvm_sections, 0, sizeof(device->nvm_sections));
     device->rx_notification_count = 0;
     device->rx_malformed_count = 0;
     device->rx_notification_dropped = 0;
@@ -499,11 +559,108 @@ bool IwlAx200StartFirmware(IWL_AX200_DEVICE* device) {
     return true;
 }
 
+static void iwl_store_scan_bss(IWL_AX200_DEVICE* device,
+                               const WIFI_BSS_INFO* bss, int8_t rssi) {
+    for (uint8_t i = 0; i < device->scan_result_count; ++i) {
+        IWL_AX200_BSS_RESULT* result = &device->scan_results[i];
+        if (memcmp(result->bss.bssid, bss->bssid, sizeof(bss->bssid)) == 0) {
+            result->bss = *bss;
+            result->rssi_dbm = rssi;
+            return;
+        }
+    }
+    if (device->scan_result_count < IWL_AX200_SCAN_RESULT_LIMIT) {
+        IWL_AX200_BSS_RESULT* result =
+            &device->scan_results[device->scan_result_count++];
+        result->bss = *bss;
+        result->rssi_dbm = rssi;
+        return;
+    }
+
+    uint8_t weakest = 0;
+    for (uint8_t i = 1; i < device->scan_result_count; ++i)
+        if (device->scan_results[i].rssi_dbm <
+            device->scan_results[weakest].rssi_dbm) weakest = i;
+    if (rssi > device->scan_results[weakest].rssi_dbm) {
+        device->scan_results[weakest].bss = *bss;
+        device->scan_results[weakest].rssi_dbm = rssi;
+    }
+}
+
+static void iwl_record_scan_bss(IWL_AX200_DEVICE* device,
+                                const volatile uint8_t* payload,
+                                size_t payload_length) {
+    if (!device || !payload) return;
+    bool scan_active =
+        device->scan_state == IWL_AX200_SCAN_REQUEST_WAIT ||
+        device->scan_state == IWL_AX200_SCAN_ACTIVE;
+    if (!scan_active && !device->rx_frame_callback) return;
+
+    uint8_t frame[IWL_AX200_RX_FRAME_MAX_BYTES];
+    size_t frame_length = 0;
+    int8_t rssi = -127;
+    if (!IwlUmacScanExtractRxMpduV1(payload, payload_length, frame,
+                                    sizeof(frame), &frame_length, &rssi))
+        return;
+
+    if (scan_active) {
+        WIFI_BSS_INFO bss;
+        if (WifiParseBssFrame(frame, frame_length, &bss))
+            iwl_store_scan_bss(device, &bss, rssi);
+    }
+    if (device->rx_frame_callback)
+        device->rx_frame_callback(device->rx_frame_context, frame,
+                                  frame_length, rssi);
+}
+
+static void iwl_process_scan_notification(IWL_AX200_DEVICE* device,
+                                          uint8_t command, uint8_t group,
+                                          const volatile uint8_t* payload,
+                                          size_t payload_length) {
+    if (!device) return;
+    if (command == IWL_RX_MPDU_NOTIFICATION_ID && group == 0) {
+        iwl_record_scan_bss(device, payload, payload_length);
+        return;
+    }
+    if (command == IWL_SCAN_COMPLETE_NOTIFICATION_ID &&
+        group == IWL_SCAN_GROUP && payload_length >= 16U) {
+        uint32_t uid = iwl_read_le32(payload);
+        if (uid != device->scan_uid) return;
+        device->scan_complete_status = payload[6];
+        device->scan_complete_notification_valid = true;
+        if (device->scan_state == IWL_AX200_SCAN_ACTIVE) {
+            device->scan_state = device->scan_complete_status ==
+                                     IWL_SCAN_COMPLETE_STATUS_SUCCESS
+                                     ? IWL_AX200_SCAN_COMPLETE
+                                     : IWL_AX200_SCAN_FAILED;
+        }
+    }
+}
+
 static void iwl_queue_notification(IWL_AX200_DEVICE* device,
                                    uint8_t command, uint8_t group,
                                    uint16_t sequence,
                                    const volatile uint8_t* payload,
                                    size_t payload_length) {
+    /* Host-command replies echo the 16-bit queue/index sequence. Retire the
+     * single outstanding command even if the software notification queue is
+     * full; otherwise a harmless UI backlog could strand the DMA slot. */
+    if (device->command_pending && sequence == device->command_sequence_pending) {
+        IWL_AX200_NOTIFICATION* response = &device->command_response;
+        response->command = command;
+        response->group = group;
+        response->sequence = sequence;
+        size_t response_length = payload_length;
+        if (response_length > sizeof(response->payload))
+            response_length = sizeof(response->payload);
+        response->payload_length = (uint16_t)response_length;
+        response->payload_truncated = response_length != payload_length;
+        for (size_t i = 0; i < response_length; ++i)
+            response->payload[i] = payload[i];
+        device->command_response_ready = true;
+        device->command_pending = false;
+        device->command_deadline_tick = 0;
+    }
     if (device->notification_count >= IWL_AX200_NOTIFICATION_QUEUE_DEPTH) {
         device->rx_notification_dropped++;
         return;
@@ -533,6 +690,173 @@ bool IwlAx200PopNotification(IWL_AX200_DEVICE* device,
     return true;
 }
 
+bool IwlAx200SubmitHostCommand(IWL_AX200_DEVICE* device,
+                                uint8_t command_id, uint8_t group_id,
+                                uint8_t version, const void* payload,
+                                size_t payload_length, uint16_t* sequence) {
+    if (sequence) *sequence = 0;
+    if (!device || !sequence || device->state != IWL_AX200_FIRMWARE_ALIVE ||
+        !device->firmware_alive_notification_valid || !device->context_dma_prepared ||
+        device->command_pending || device->command_response_ready ||
+        !device->command_queue.physical ||
+        device->command_queue.length < IWL_AX200_CMD_STORAGE_BYTES ||
+        device->command_write_index >= IWL_AX200_CMD_QUEUE_ENTRIES)
+        return false;
+
+    uint8_t index = device->command_write_index;
+    uint64_t buffer_physical = device->command_queue.physical +
+        IWL_AX200_CMD_TFD_BYTES + (uint64_t)index * IWL_HCMD_BUFFER_BYTES;
+    uint64_t descriptor_offset = (uint64_t)index * IWL_HCMD_TFD_BYTES;
+    if (buffer_physical >= IWL_DMA_ADDRESS_LIMIT ||
+        descriptor_offset + IWL_HCMD_TFD_BYTES > device->command_queue.length ||
+        (uint64_t)IWL_AX200_CMD_TFD_BYTES +
+            (uint64_t)(index + 1U) * IWL_HCMD_BUFFER_BYTES >
+            device->command_queue.length)
+        return false;
+
+    IWL_AX200_HOST_CMD_RING* ring = (IWL_AX200_HOST_CMD_RING*)(uintptr_t)(
+        device->command_queue.physical + MmGetHhdmOffset());
+    uint8_t* tfd = (uint8_t*)&ring->descriptors[index];
+    uint8_t* command_buffer = ring->command_buffers[index];
+    size_t command_length = 0;
+    uint16_t command_sequence = 0;
+    if (!IwlHcmdBuild(tfd, command_buffer, buffer_physical, 0, index,
+                      command_id, group_id, version, payload, payload_length,
+                      &command_length, &command_sequence))
+        return false;
+    UNUSED(command_length);
+
+    /* Make both the TFD and command bytes visible before handing the index to
+     * the device. The first implementation is deliberately serialized: one
+     * outstanding command keeps DMA ownership bounded until an exact reply. */
+    __asm__ volatile("sfence" ::: "memory");
+    device->command_sequence_pending = command_sequence;
+    device->command_pending = true;
+    device->command_deadline_tick = HalGetTickCount() +
+                                    IWL_HOST_COMMAND_TIMEOUT_MS;
+    uint8_t next = (uint8_t)((index + 1U) % IWL_AX200_CMD_QUEUE_ENTRIES);
+    if (!iwl_write_csr(device, IWL_CSR_HBUS_TARG_WRPTR, next)) {
+        device->command_pending = false;
+        device->command_deadline_tick = 0;
+        return false;
+    }
+    (void)IwlAx200ReadCsr(device, IWL_CSR_GP_CNTRL);
+    device->command_write_index = next;
+    *sequence = command_sequence;
+    return true;
+}
+
+bool IwlAx200TakeHostCommandResponse(IWL_AX200_DEVICE* device,
+                                      uint16_t sequence,
+                                      IWL_AX200_NOTIFICATION* response) {
+    if (!device || !response || !device->command_response_ready ||
+        device->command_response.sequence != sequence)
+        return false;
+    *response = device->command_response;
+    memset(&device->command_response, 0, sizeof(device->command_response));
+    device->command_response_ready = false;
+    return true;
+}
+
+static void iwl_release_tx_queue_dma(IWL_AX200_DEVICE* device) {
+    IWL_AX200_DMA_REGION* regions[] = {
+        &device->tx_queue_tfd, &device->tx_queue_byte_count
+    };
+    for (size_t i = 0; i < sizeof(regions) / sizeof(regions[0]); ++i) {
+        if (regions[i]->physical && regions[i]->page_count)
+            MmFreeContiguousPages(regions[i]->physical, regions[i]->page_count);
+        memset(regions[i], 0, sizeof(*regions[i]));
+    }
+}
+
+bool IwlAx200StartManagementTxQueue(IWL_AX200_DEVICE* device,
+                                     uint32_t station_mask, uint8_t tid,
+                                     uint8_t command_version,
+                                     uint16_t* sequence) {
+    if (sequence) *sequence = 0;
+    if (!device || !sequence ||
+        device->state != IWL_AX200_FIRMWARE_ALIVE ||
+        !device->firmware_alive_notification_valid ||
+        (command_version != 3U && command_version != 4U) ||
+        device->tx_queue_alloc_pending || device->tx_queue_allocated ||
+        device->tx_queue_alloc_failed ||
+        device->tx_queue_tfd.physical ||
+        device->tx_queue_byte_count.physical)
+        return false;
+
+    const uint32_t tfd_bytes =
+        IWL_AX200_TX_QUEUE_ENTRIES * IWL_GEN2_TFD_SLOT_BYTES;
+    const uint32_t bc_bytes = IWL_AX200_TX_QUEUE_ENTRIES * sizeof(uint16_t);
+    if (!iwl_allocate_dma_region(&device->tx_queue_tfd, tfd_bytes) ||
+        !iwl_allocate_dma_region(&device->tx_queue_byte_count, bc_bytes)) {
+        iwl_release_tx_queue_dma(device);
+        return false;
+    }
+
+    memset((void*)(uintptr_t)(device->tx_queue_tfd.physical + MmGetHhdmOffset()),
+           0, tfd_bytes);
+    memset((void*)(uintptr_t)(device->tx_queue_byte_count.physical +
+                              MmGetHhdmOffset()), 0, bc_bytes);
+
+    uint8_t payload[IWL_TXQ_CONFIG_ADD_BYTES];
+    if (!IwlTxqBuildAddCommandV3(payload, sizeof(payload), station_mask, tid,
+                                 IWL_AX200_TX_QUEUE_ENTRIES, 0,
+                                 device->tx_queue_byte_count.physical,
+                                 device->tx_queue_tfd.physical)) {
+        iwl_release_tx_queue_dma(device);
+        return false;
+    }
+
+    uint16_t command_sequence = 0;
+    if (!IwlAx200SubmitHostCommand(device, IWL_TXQ_CONFIG_COMMAND_ID,
+                                   IWL_TXQ_CONFIG_GROUP_ID, command_version,
+                                   payload, sizeof(payload),
+                                   &command_sequence)) {
+        iwl_release_tx_queue_dma(device);
+        return false;
+    }
+    device->tx_queue_command_sequence = command_sequence;
+    device->tx_queue_alloc_pending = true;
+    *sequence = command_sequence;
+    return true;
+}
+
+bool IwlAx200CompleteManagementTxQueue(IWL_AX200_DEVICE* device,
+                                        uint16_t sequence) {
+    if (!device || !device->tx_queue_alloc_pending ||
+        sequence != device->tx_queue_command_sequence)
+        return false;
+
+    IWL_AX200_NOTIFICATION response;
+    if (!IwlAx200TakeHostCommandResponse(device, sequence, &response))
+        return false;
+    device->tx_queue_alloc_pending = false;
+
+    /* The firmware owns both DMA regions after the ADD was submitted. Keep
+     * them pinned even on a malformed/error response; freeing them here could
+     * leave firmware DMA pointed into recycled memory. */
+    if (response.command != IWL_TXQ_CONFIG_COMMAND_ID ||
+        response.group != IWL_TXQ_CONFIG_GROUP_ID ||
+        response.payload_truncated || response.payload_length != 8U) {
+        device->tx_queue_alloc_failed = true;
+        return false;
+    }
+    uint16_t queue_id = iwl_read_le16(response.payload);
+    uint16_t flags = iwl_read_le16(response.payload + 2U);
+    uint16_t write_pointer = iwl_read_le16(response.payload + 4U);
+    uint16_t reserved = iwl_read_le16(response.payload + 6U);
+    if (flags != 0 || reserved != 0 ||
+        queue_id >= IWL_AX200_TX_QUEUE_ID_LIMIT) {
+        device->tx_queue_alloc_failed = true;
+        return false;
+    }
+    device->tx_queue_id = queue_id;
+    device->tx_queue_write_pointer =
+        (uint16_t)(write_pointer & (IWL_AX200_TX_QUEUE_ENTRIES - 1U));
+    device->tx_queue_allocated = true;
+    return true;
+}
+
 static uint16_t iwl_read_le16(const volatile uint8_t* bytes) {
     return (uint16_t)bytes[0] | (uint16_t)((uint16_t)bytes[1] << 8);
 }
@@ -540,6 +864,356 @@ static uint16_t iwl_read_le16(const volatile uint8_t* bytes) {
 static uint32_t iwl_read_le32(const volatile uint8_t* bytes) {
     return (uint32_t)bytes[0] | ((uint32_t)bytes[1] << 8) |
            ((uint32_t)bytes[2] << 16) | ((uint32_t)bytes[3] << 24);
+}
+
+static uint16_t iwl_nvm_read_le16(const uint8_t* bytes) {
+    return (uint16_t)bytes[0] | (uint16_t)((uint16_t)bytes[1] << 8);
+}
+
+static void iwl_nvm_write_le16(uint8_t* bytes, uint16_t value) {
+    bytes[0] = (uint8_t)value;
+    bytes[1] = (uint8_t)(value >> 8);
+}
+
+static void iwl_nvm_fail(IWL_AX200_DEVICE* device, const char* reason) {
+    device->nvm_state = IWL_AX200_NVM_FAILED;
+    device->command_response_ready = false;
+    HalPrintf("[IWL] AX200 NVM initialization failed: %s.\n", reason);
+}
+
+void IwlAx200ServiceNvmInit(IWL_AX200_DEVICE* device) {
+    if (!device || device->state != IWL_AX200_FIRMWARE_ALIVE ||
+        !device->firmware_alive_notification_valid ||
+        device->nvm_state == IWL_AX200_NVM_READY ||
+        device->nvm_state == IWL_AX200_NVM_FAILED)
+        return;
+
+    if (device->nvm_state == IWL_AX200_NVM_IDLE) {
+        device->nvm_section = 0;
+        device->nvm_offset = 0;
+        device->nvm_state = IWL_AX200_NVM_INIT_CFG_SEND;
+    }
+
+    /* Unified INIT firmware must be told which host-command phases will
+     * follow ALIVE before issuing NVM_ACCESS. Match Linux's INIT_NVM flag. */
+    if (device->nvm_state == IWL_AX200_NVM_INIT_CFG_SEND) {
+        uint8_t payload[4] = {0};
+        payload[0] = (uint8_t)IWL_INIT_EXTENDED_CFG_NVM_FLAG;
+        if (!IwlAx200SubmitHostCommand(device,
+                                       IWL_INIT_EXTENDED_CFG_CMD_ID,
+                                       IWL_INIT_EXTENDED_CFG_GROUP, 1,
+                                       payload, sizeof(payload),
+                                       &device->nvm_command_sequence)) {
+            iwl_nvm_fail(device, "INIT_EXTENDED_CFG_CMD could not be queued");
+            return;
+        }
+        device->nvm_state = IWL_AX200_NVM_INIT_CFG_WAIT;
+        return;
+    }
+
+    if (device->nvm_state == IWL_AX200_NVM_INIT_CFG_WAIT) {
+        IWL_AX200_NOTIFICATION response;
+        if (!IwlAx200TakeHostCommandResponse(device,
+                                              device->nvm_command_sequence,
+                                              &response)) return;
+        if (response.command != IWL_INIT_EXTENDED_CFG_CMD_ID ||
+            response.group != IWL_INIT_EXTENDED_CFG_GROUP ||
+            response.payload_truncated) {
+            iwl_nvm_fail(device, "INIT_EXTENDED_CFG_CMD response mismatch");
+            return;
+        }
+        device->nvm_state = IWL_AX200_NVM_READ_SEND;
+    }
+
+    if (device->nvm_state == IWL_AX200_NVM_READ_SEND) {
+        if (device->nvm_section >= IWL_AX200_NVM_SECTION_COUNT) {
+            if (device->nvm_section_lengths[1] == 0 ||
+                device->nvm_section_lengths[3] == 0) {
+                iwl_nvm_fail(device, "required software/regulatory NVM section missing");
+                return;
+            }
+            device->nvm_state = IWL_AX200_NVM_COMPLETE_SEND;
+        } else {
+            uint8_t payload[8] = {0};
+            payload[0] = 0; /* NVM_READ_OPCODE */
+            payload[1] = 0; /* NVM_ACCESS_TARGET_CACHE */
+            iwl_nvm_write_le16(payload + 2, device->nvm_section);
+            iwl_nvm_write_le16(payload + 4, device->nvm_offset);
+            iwl_nvm_write_le16(payload + 6, IWL_NVM_READ_CHUNK);
+            if (!IwlAx200SubmitHostCommand(device, IWL_NVM_ACCESS_CMD_ID,
+                                           IWL_NVM_ACCESS_GROUP, 2,
+                                           payload, sizeof(payload),
+                                           &device->nvm_command_sequence)) {
+                iwl_nvm_fail(device, "NVM_ACCESS_CMD could not be queued");
+                return;
+            }
+            device->nvm_state = IWL_AX200_NVM_READ_WAIT;
+            return;
+        }
+    }
+
+    if (device->nvm_state == IWL_AX200_NVM_READ_WAIT) {
+        IWL_AX200_NOTIFICATION response;
+        if (!IwlAx200TakeHostCommandResponse(device,
+                                              device->nvm_command_sequence,
+                                              &response)) return;
+        if (response.command != IWL_NVM_ACCESS_CMD_ID ||
+            response.group != IWL_NVM_ACCESS_GROUP ||
+            response.payload_truncated || response.payload_length < 8U) {
+            iwl_nvm_fail(device, "malformed NVM_ACCESS response");
+            return;
+        }
+        uint16_t offset = iwl_nvm_read_le16(response.payload);
+        uint16_t length = iwl_nvm_read_le16(response.payload + 2);
+        uint16_t section = iwl_nvm_read_le16(response.payload + 4);
+        uint16_t status = iwl_nvm_read_le16(response.payload + 6);
+        if (section != device->nvm_section) {
+            iwl_nvm_fail(device, "NVM response section mismatch");
+            return;
+        }
+        if (status == IWL_NVM_READ_INVALID_ADDRESS) {
+            device->nvm_section++;
+            device->nvm_offset = 0;
+            device->nvm_state = IWL_AX200_NVM_READ_SEND;
+            return;
+        }
+        if (status != IWL_NVM_READ_SUCCESS || offset != device->nvm_offset ||
+            length > IWL_NVM_READ_CHUNK ||
+            (size_t)length + 8U > response.payload_length ||
+            (size_t)offset + length > IWL_AX200_NVM_SECTION_MAX) {
+            iwl_nvm_fail(device, "NVM response bounds or status invalid");
+            return;
+        }
+        if (length) {
+            memcpy(device->nvm_sections[section] + offset,
+                   response.payload + 8U, length);
+            device->nvm_section_lengths[section] = (uint16_t)(offset + length);
+        }
+        if (length == IWL_NVM_READ_CHUNK) {
+            if ((size_t)device->nvm_offset + length >=
+                IWL_AX200_NVM_SECTION_MAX) {
+                iwl_nvm_fail(device, "NVM section exceeds bounded storage");
+                return;
+            }
+            device->nvm_offset = (uint16_t)(device->nvm_offset + length);
+            device->nvm_state = IWL_AX200_NVM_READ_SEND;
+        } else {
+            device->nvm_section++;
+            device->nvm_offset = 0;
+            device->nvm_state = IWL_AX200_NVM_READ_SEND;
+        }
+        return;
+    }
+
+    if (device->nvm_state == IWL_AX200_NVM_COMPLETE_SEND) {
+        /* API v1 carries a reserved little-endian u32, initialized to zero. */
+        const uint8_t payload[4] = {0};
+        if (!IwlAx200SubmitHostCommand(device, IWL_NVM_ACCESS_COMPLETE_ID,
+                                       IWL_NVM_ACCESS_GROUP, 1,
+                                       payload, sizeof(payload),
+                                       &device->nvm_command_sequence)) {
+            iwl_nvm_fail(device, "NVM_ACCESS_COMPLETE could not be queued");
+            return;
+        }
+        device->nvm_state = IWL_AX200_NVM_COMPLETE_WAIT;
+        return;
+    }
+
+    if (device->nvm_state == IWL_AX200_NVM_COMPLETE_WAIT) {
+        IWL_AX200_NOTIFICATION response;
+        if (!IwlAx200TakeHostCommandResponse(device,
+                                              device->nvm_command_sequence,
+                                              &response)) return;
+        if (response.command != IWL_NVM_ACCESS_COMPLETE_ID ||
+            response.group != IWL_NVM_ACCESS_GROUP) {
+            iwl_nvm_fail(device, "NVM_ACCESS_COMPLETE response mismatch");
+            return;
+        }
+        device->nvm_state = IWL_AX200_NVM_PHY_CFG_SEND;
+    }
+
+    if (device->nvm_state == IWL_AX200_NVM_PHY_CFG_SEND) {
+        if (!device->runtime_context_prepared ||
+            !device->firmware.phy_sku_present ||
+            !device->firmware.runtime_calib_present ||
+            !device->firmware.phy_cmd_version_present) {
+            iwl_nvm_fail(device, "unified runtime firmware lacks PHY SKU, regular calibration, or PHY command-version metadata");
+            return;
+        }
+        uint8_t payload[28] = {0};
+        uint32_t phy_config = device->firmware.phy_config;
+        payload[0] = (uint8_t)phy_config;
+        payload[1] = (uint8_t)(phy_config >> 8);
+        payload[2] = (uint8_t)(phy_config >> 16);
+        payload[3] = (uint8_t)(phy_config >> 24);
+        uint32_t flow = device->firmware.runtime_calib_flow_trigger;
+        uint32_t event = device->firmware.runtime_calib_event_trigger;
+        payload[4] = (uint8_t)flow;
+        payload[5] = (uint8_t)(flow >> 8);
+        payload[6] = (uint8_t)(flow >> 16);
+        payload[7] = (uint8_t)(flow >> 24);
+        payload[8] = (uint8_t)event;
+        payload[9] = (uint8_t)(event >> 8);
+        payload[10] = (uint8_t)(event >> 16);
+        payload[11] = (uint8_t)(event >> 24);
+        size_t payload_length = device->firmware.phy_cmd_version >= 3U
+                                    ? sizeof(payload) : 12U;
+        device->init_complete_notification_valid = false;
+        if (!IwlAx200SubmitHostCommand(device,
+                                       IWL_PHY_CONFIGURATION_CMD_ID,
+                                       IWL_PHY_CONFIGURATION_GROUP,
+                                       device->firmware.phy_cmd_version,
+                                       payload, payload_length,
+                                       &device->nvm_command_sequence)) {
+            iwl_nvm_fail(device, "PHY_CONFIGURATION_CMD could not be queued");
+            return;
+        }
+        device->nvm_state = IWL_AX200_NVM_PHY_CFG_WAIT;
+        return;
+    }
+
+    if (device->nvm_state == IWL_AX200_NVM_PHY_CFG_WAIT) {
+        IWL_AX200_NOTIFICATION response;
+        if (!IwlAx200TakeHostCommandResponse(device,
+                                              device->nvm_command_sequence,
+                                              &response)) return;
+        if (response.command != IWL_PHY_CONFIGURATION_CMD_ID ||
+            response.group != IWL_PHY_CONFIGURATION_GROUP ||
+            response.payload_truncated) {
+            iwl_nvm_fail(device, "PHY_CONFIGURATION_CMD response mismatch");
+            return;
+        }
+        device->nvm_state = IWL_AX200_NVM_INIT_COMPLETE_WAIT;
+    }
+
+    if (device->nvm_state == IWL_AX200_NVM_INIT_COMPLETE_WAIT &&
+        device->init_complete_notification_valid) {
+        device->nvm_state = IWL_AX200_NVM_READY;
+        HalPrintf("[IWL] AX200 unified runtime firmware initialization complete: NVM software=%u regulatory=%u hardware=%u bytes; PHY config acknowledged.\n",
+                  device->nvm_section_lengths[1],
+                  device->nvm_section_lengths[3],
+                  device->nvm_section_lengths[10]);
+    }
+}
+
+bool IwlAx200GetNvmSection(const IWL_AX200_DEVICE* device, uint8_t section,
+                           const uint8_t** data, size_t* length) {
+    if (!device || !data || !length || section >= IWL_AX200_NVM_SECTION_COUNT ||
+        device->nvm_state != IWL_AX200_NVM_READY ||
+        device->nvm_section_lengths[section] == 0) return false;
+    *data = device->nvm_sections[section];
+    *length = device->nvm_section_lengths[section];
+    return true;
+}
+
+void IwlAx200SetRxFrameCallback(IWL_AX200_DEVICE* device,
+                                IWL_AX200_RX_FRAME_CALLBACK callback,
+                                void* context) {
+    if (!device) return;
+    device->rx_frame_callback = callback;
+    device->rx_frame_context = context;
+}
+
+bool IwlAx200StartPassiveScan(IWL_AX200_DEVICE* device) {
+    if (!device || device->state != IWL_AX200_FIRMWARE_ALIVE ||
+        !device->runtime_context_prepared ||
+        device->nvm_state != IWL_AX200_NVM_READY ||
+        device->command_pending || device->command_response_ready ||
+        (device->scan_state != IWL_AX200_SCAN_IDLE &&
+         device->scan_state != IWL_AX200_SCAN_COMPLETE &&
+         device->scan_state != IWL_AX200_SCAN_FAILED) ||
+        !device->firmware.scan_cfg_cmd_version_present ||
+        device->firmware.scan_cfg_cmd_version != 5U ||
+        !device->firmware.scan_req_cmd_version_present ||
+        device->firmware.scan_req_cmd_version != 12U)
+        return false;
+
+    uint32_t phy = device->firmware.phy_config;
+    uint32_t tx_antennas = (phy >> 16) & 0xFU;
+    uint32_t rx_antennas = (phy >> 20) & 0xFU;
+    uint8_t payload[IWL_UMAC_SCAN_CONFIG_V5_BYTES];
+    size_t payload_length = 0;
+    if (!IwlUmacScanBuildConfigV5(payload, sizeof(payload), tx_antennas,
+                                  rx_antennas, &payload_length))
+        return false;
+
+    device->scan_result_count = 0;
+    memset(device->scan_results, 0, sizeof(device->scan_results));
+    device->scan_uid = IWL_UMAC_SCAN_UID_PASSIVE_DISCOVERY;
+    device->scan_complete_status = 0;
+    device->scan_complete_notification_valid = false;
+    if (!IwlAx200SubmitHostCommand(device, IWL_SCAN_CFG_CMD_ID,
+                                   IWL_SCAN_GROUP,
+                                   device->firmware.scan_cfg_cmd_version,
+                                   payload, payload_length,
+                                   &device->scan_command_sequence)) {
+        device->scan_state = IWL_AX200_SCAN_FAILED;
+        return false;
+    }
+    device->scan_state = IWL_AX200_SCAN_CONFIG_WAIT;
+    return true;
+}
+
+void IwlAx200ServiceScan(IWL_AX200_DEVICE* device) {
+    if (!device || device->state != IWL_AX200_FIRMWARE_ALIVE) return;
+
+    if (device->scan_state == IWL_AX200_SCAN_CONFIG_WAIT) {
+        IWL_AX200_NOTIFICATION response;
+        if (!IwlAx200TakeHostCommandResponse(device,
+                                              device->scan_command_sequence,
+                                              &response)) return;
+        if (response.command != IWL_SCAN_CFG_CMD_ID ||
+            response.group != IWL_SCAN_GROUP ||
+            response.payload_truncated) {
+            device->scan_state = IWL_AX200_SCAN_FAILED;
+            return;
+        }
+        uint8_t payload[IWL_HCMD_MAX_PAYLOAD];
+        size_t payload_length = 0;
+        if (!IwlUmacScanBuildPassiveRequestV12(
+                payload, sizeof(payload), device->scan_uid, &payload_length) ||
+            !IwlAx200SubmitHostCommand(device, IWL_SCAN_REQ_UMAC_CMD_ID,
+                                       IWL_SCAN_GROUP, 12,
+                                       payload, payload_length,
+                                       &device->scan_command_sequence)) {
+            device->scan_state = IWL_AX200_SCAN_FAILED;
+            return;
+        }
+        device->scan_state = IWL_AX200_SCAN_REQUEST_WAIT;
+        return;
+    }
+
+    if (device->scan_state == IWL_AX200_SCAN_REQUEST_WAIT) {
+        IWL_AX200_NOTIFICATION response;
+        if (!IwlAx200TakeHostCommandResponse(device,
+                                              device->scan_command_sequence,
+                                              &response)) return;
+        if (response.command != IWL_SCAN_REQ_UMAC_CMD_ID ||
+            response.group != IWL_SCAN_GROUP ||
+            response.payload_truncated) {
+            device->scan_state = IWL_AX200_SCAN_FAILED;
+            return;
+        }
+        device->scan_state = device->scan_complete_notification_valid
+            ? (device->scan_complete_status == IWL_SCAN_COMPLETE_STATUS_SUCCESS
+                   ? IWL_AX200_SCAN_COMPLETE : IWL_AX200_SCAN_FAILED)
+            : IWL_AX200_SCAN_ACTIVE;
+    }
+}
+
+IWL_AX200_SCAN_STATE IwlAx200GetScanState(const IWL_AX200_DEVICE* device) {
+    return device ? device->scan_state : IWL_AX200_SCAN_FAILED;
+}
+
+size_t IwlAx200GetScanResultCount(const IWL_AX200_DEVICE* device) {
+    return device ? device->scan_result_count : 0;
+}
+
+bool IwlAx200GetScanResult(const IWL_AX200_DEVICE* device, size_t index,
+                           IWL_AX200_BSS_RESULT* result) {
+    if (!device || !result || index >= device->scan_result_count) return false;
+    *result = device->scan_results[index];
+    return true;
 }
 
 /* Return a completed RX buffer to the RFH free list. The software read index
@@ -569,7 +1243,7 @@ static bool iwl_recycle_rx_buffer(IWL_AX200_DEVICE* device, uint16_t virtual_id)
 }
 
 /* Process bounded Gen2 completion descriptors and return their RX buffers to
- * the device. This still does not implement command or 802.11 data transport. */
+ * the device; 802.11 data RX and full firmware initialization remain absent. */
 static bool iwl_process_rx_alive(IWL_AX200_DEVICE* device) {
     if (!device->context_dma_prepared ||
         device->rx_status.length < IWL_AX200_RX_STATUS_BYTES ||
@@ -624,6 +1298,11 @@ static bool iwl_process_rx_alive(IWL_AX200_DEVICE* device) {
             size_t payload_length = frame_length - 4U;
             iwl_queue_notification(device, command, group, sequence,
                                   rb + offset + 8U, payload_length);
+            iwl_process_scan_notification(device, command, group,
+                                          rb + offset + 8U, payload_length);
+            if (group == 0 && command == IWL_INIT_COMPLETE_NOTIFICATION_ID) {
+                device->init_complete_notification_valid = true;
+            }
             if (group == 0 && command == IWL_CMD_UCODE_ALIVE_NTFY) {
                 if (payload_length < 4U) {
                     device->rx_malformed_count++;
@@ -644,7 +1323,7 @@ static bool iwl_process_rx_alive(IWL_AX200_DEVICE* device) {
                 }
                 device->firmware_alive_notification_valid = true;
                 device->state = IWL_AX200_FIRMWARE_ALIVE;
-                HalPrintf("[IWL] AX200 firmware ALIVE notification decoded (status=0x%04x). RX/command support remains incomplete.\n",
+                HalPrintf("[IWL] AX200 firmware ALIVE notification decoded (status=0x%04x); minimal serialized host-command TX is available but not hardware-validated.\n",
                           alive_status);
             }
 
@@ -698,6 +1377,15 @@ bool IwlAx200PollFirmware(IWL_AX200_DEVICE* device) {
     if (!iwl_process_rx_alive(device)) {
         if (device->state != IWL_AX200_FAILED)
             device->state = IWL_AX200_FAILED;
+        return false;
+    }
+    if (device->command_pending &&
+        HalGetTickCount() >= device->command_deadline_tick) {
+        device->command_pending = false;
+        device->command_deadline_tick = 0;
+        device->state = IWL_AX200_FAILED;
+        HalPrintf("[IWL] AX200 host command sequence 0x%04x timed out; refusing to reuse its DMA slot.\n",
+                  device->command_sequence_pending);
         return false;
     }
     if (!device->firmware_alive_notification_valid) {

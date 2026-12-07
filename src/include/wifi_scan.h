@@ -2,6 +2,7 @@
 #define OBSINOS_WIFI_SCAN_H
 
 #include "types.h"
+#include "wpa2.h"
 
 #define WIFI_SSID_MAX_LEN 32U
 
@@ -16,6 +17,8 @@ typedef struct {
     bool privacy;
     bool has_rsn;
     bool wpa2_psk_ccmp;
+    uint8_t rsn_ie[WPA2_RSN_IE_MAX_LEN];
+    uint16_t rsn_ie_length;
 } WIFI_BSS_INFO;
 
 /* Parse bounded 802.11 Beacon/Probe Response frames and their SSID/RSN IEs.

@@ -4,6 +4,7 @@
 #include "../include/rtl.h"
 #include "../include/iwl_fw.h"
 #include "../include/iwl_ax200.h"
+#include "../include/wifi_station.h"
 
 #define INTEL_VENDOR_ID 0x8086
 #define INTEL_AX200_DEVICE_ID 0x2723
@@ -60,7 +61,7 @@ void DrvWifiInit(const struct limine_module_response* modules) {
                 if (IwlAx200StageFirmware(&g_ax200_device, image,
                                           (size_t)file->size) &&
                     g_ax200_device.state == IWL_AX200_FIRMWARE_STAGED &&
-                    IwlAx200PrepareContext(&g_ax200_device, false)) {
+                    IwlAx200PrepareContext(&g_ax200_device, true)) {
                     (void)IwlAx200StartFirmware(&g_ax200_device);
                 }
             }
@@ -77,7 +78,7 @@ void DrvWifiInit(const struct limine_module_response* modules) {
         HalPrintf("[WIFI] AX200 firmware %s is missing; the adapter cannot be initialized.\n",
                   AX200_FW_NAME);
     }
-    HalPrintf("[WIFI] AX200 CSR power-up, API-77 DMA staging, Gen2 context publication, and firmware-loader start are wired; RX completions are parsed and buffers returned to the ring, but NVM/PHY setup, firmware command transport, 802.11 TX/RX, association, and internet remain incomplete.\n");
+    HalPrintf("[WIFI] AX200 Gen2 firmware boot and unified NVM/PHY initialization commands are wired but unverified on hardware. Scan, 802.11 data TX/RX, WPA2 key installation, association, and Internet access remain incomplete.\n");
 }
 
 void DrvWifiPoll(void) {
@@ -85,6 +86,10 @@ void DrvWifiPoll(void) {
         g_ax200_device.state == IWL_AX200_FIRMWARE_ALIVE_IRQ ||
         g_ax200_device.state == IWL_AX200_FIRMWARE_ALIVE) {
         (void)IwlAx200PollFirmware(&g_ax200_device);
+    }
+    if (g_ax200_device.state == IWL_AX200_FIRMWARE_ALIVE) {
+        IwlAx200ServiceNvmInit(&g_ax200_device);
+        IwlAx200ServiceScan(&g_ax200_device);
     }
 }
 
@@ -99,6 +104,80 @@ bool DrvWifiGetAx200Firmware(const uint8_t** data, size_t* size) {
     return true;
 }
 
+bool DrvWifiStartPassiveScan(void) {
+    return g_ax200_present &&
+           IwlAx200StartPassiveScan(&g_ax200_device);
+}
+
+bool DrvWifiStationStartScan(void* context) {
+    (void)context;
+    return DrvWifiStartPassiveScan();
+}
+
+size_t DrvWifiScanResultCount(void) {
+    return IwlAx200GetScanResultCount(&g_ax200_device);
+}
+
+bool DrvWifiGetScanResult(size_t index, WIFI_BSS_INFO* bss, int8_t* rssi_dbm) {
+    if (!bss || !rssi_dbm) return false;
+    IWL_AX200_BSS_RESULT result;
+    if (!IwlAx200GetScanResult(&g_ax200_device, index, &result)) return false;
+    *bss = result.bss;
+    *rssi_dbm = result.rssi_dbm;
+    return true;
+}
+
+int DrvWifiScanState(void) {
+    return (int)IwlAx200GetScanState(&g_ax200_device);
+}
+
+bool DrvWifiScanFinished(bool* success) {
+    if (!success) return false;
+    IWL_AX200_SCAN_STATE state = IwlAx200GetScanState(&g_ax200_device);
+    if (state == IWL_AX200_SCAN_COMPLETE) {
+        *success = true;
+        return true;
+    }
+    if (state == IWL_AX200_SCAN_FAILED) {
+        *success = false;
+        return true;
+    }
+    return false;
+}
+
+static void ax200_station_rx_frame(void* context, const uint8_t* frame,
+                                   size_t frame_length, int8_t rssi_dbm) {
+    WIFI_STATION* station = (WIFI_STATION*)context;
+    (void)rssi_dbm;
+    if (station)
+        (void)WifiStationOnManagementFrame(station, frame, frame_length);
+}
+
+bool DrvWifiBindStationRx(WIFI_STATION* station) {
+    if (!g_ax200_present || !station) return false;
+    IwlAx200SetRxFrameCallback(&g_ax200_device, ax200_station_rx_frame,
+                               station);
+    return true;
+}
+
+bool DrvWifiImportScanResults(WIFI_STATION* station) {
+    if (!station || !station->scan_active) return false;
+    IWL_AX200_SCAN_STATE state = IwlAx200GetScanState(&g_ax200_device);
+    if (state != IWL_AX200_SCAN_COMPLETE && state != IWL_AX200_SCAN_FAILED)
+        return false;
+
+    size_t count = IwlAx200GetScanResultCount(&g_ax200_device);
+    for (size_t i = 0; i < count; ++i) {
+        IWL_AX200_BSS_RESULT result;
+        if (IwlAx200GetScanResult(&g_ax200_device, i, &result))
+            (void)WifiStationOnBssResult(station, &result.bss,
+                                         result.rssi_dbm);
+    }
+    WifiStationOnScanComplete(station,
+                              state == IWL_AX200_SCAN_COMPLETE);
+    return true;
+}
+
 const char* DrvWifiAx200Status(void) {
     switch (g_ax200_device.state) {
         case IWL_AX200_MAPPED: return "PCI mapped";
@@ -108,7 +187,23 @@ const char* DrvWifiAx200Status(void) {
         case IWL_AX200_FIRMWARE_BOOTING: return "firmware booting";
         case IWL_AX200_FIRMWARE_ALIVE_IRQ: return "waiting for firmware ALIVE";
         case IWL_AX200_FIRMWARE_ALIVE:
-            return "firmware alive; network not connected";
+            if (g_ax200_device.nvm_state == IWL_AX200_NVM_FAILED)
+                return "firmware alive; NVM init failed";
+            if (g_ax200_device.nvm_state == IWL_AX200_NVM_READY) {
+                if (g_ax200_device.scan_state == IWL_AX200_SCAN_ACTIVE ||
+                    g_ax200_device.scan_state == IWL_AX200_SCAN_CONFIG_WAIT ||
+                    g_ax200_device.scan_state == IWL_AX200_SCAN_REQUEST_WAIT)
+                    return "passive 2.4 GHz scan running";
+                if (g_ax200_device.scan_state == IWL_AX200_SCAN_COMPLETE)
+                    return "passive scan complete";
+                if (g_ax200_device.scan_state == IWL_AX200_SCAN_FAILED)
+                    return "passive scan failed";
+                return "unified firmware init complete; scan pending";
+            }
+            if (g_ax200_device.nvm_state == IWL_AX200_NVM_PHY_CFG_WAIT ||
+                g_ax200_device.nvm_state == IWL_AX200_NVM_INIT_COMPLETE_WAIT)
+                return "NVM loaded; waiting for PHY/INIT complete";
+            return "firmware alive; INIT/NVM setup running";
         case IWL_AX200_FAILED: return "initialization failed";
         case IWL_AX200_DETACHED:
         default: return "driver not initialized";

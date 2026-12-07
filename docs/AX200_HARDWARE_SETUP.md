@@ -1,6 +1,6 @@
 # AX200 hardware validation prerequisites
 
-This is a provisioning and test checklist, not a claim that AX200 Wi-Fi is usable. The current driver can stage firmware, prepare/publish boot DMA context, request `CPU_INIT_RUN`, poll CSR status, and minimally parse an RX completion to validate the firmware ALIVE status field. It recycles completed RX buffer IDs in the software free ring, but does not implement the complete firmware RX/command transport, configure NVM/PHY, scan/connect, install keys, or provide a working Wi-Fi credentials UI. Do not use this guide as evidence of an Internet connection.
+This is a provisioning and test checklist, not a claim that AX200 Wi-Fi is usable. The current driver can stage firmware, prepare/publish boot DMA context, request `CPU_INIT_RUN`, poll CSR status, and minimally parse an RX completion to validate the firmware ALIVE status field. It recycles completed RX buffer IDs in the software free ring, configures NVM/PHY through an unverified command state machine, and has a limited passive 2.4 GHz scan command/result path with host-tested payload and synthetic RX vectors. None of those firmware/radio behaviors has been validated on hardware. Association, packet data transport, key installation, and a working Wi-Fi credentials UI are not implemented. Do not use this guide as evidence of an Internet connection.
 
 ## What must be supplied outside this repository
 

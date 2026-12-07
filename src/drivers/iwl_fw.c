@@ -7,6 +7,15 @@
 #define IWL_UCODE_TLV_SEC_INIT 20U
 #define IWL_UCODE_TLV_SECURE_SEC_RT 24U
 #define IWL_UCODE_TLV_SECURE_SEC_INIT 25U
+#define IWL_UCODE_TLV_DEF_CALIB 22U
+#define IWL_UCODE_TLV_PHY_SKU 23U
+#define IWL_UCODE_TLV_CMD_VERSIONS 48U
+#define IWL_UCODE_TYPE_REGULAR 0U
+#define IWL_UCODE_TYPE_INIT 1U
+#define IWL_CMD_PHY_CONFIGURATION 0x6AU
+#define IWL_CMD_SCAN_CFG 0x0CU
+#define IWL_CMD_SCAN_REQ_UMAC 0x0DU
+#define IWL_CMD_GROUP_LONG 0x01U
 #define IWL_TLV_MAX_COUNT 65536U
 
 static uint32_t read_le32(const uint8_t* p) {
@@ -36,6 +45,40 @@ bool IwlFirmwareParseAx200(const uint8_t* image, size_t image_size,
         size_t available = image_size - offset - 8;
         uint64_t padded_length = ((uint64_t)length + 3U) & ~3ULL;
         if (padded_length > available) return false;
+
+        const uint8_t* tlv_data = image + offset + 8U;
+        if (type == IWL_UCODE_TLV_PHY_SKU) {
+            if (length != 4U) return false;
+            parsed.phy_config = read_le32(tlv_data);
+            parsed.phy_sku_present = true;
+        } else if (type == IWL_UCODE_TLV_DEF_CALIB) {
+            if (length != 12U) return false;
+            uint32_t ucode_type = read_le32(tlv_data);
+            if (ucode_type == IWL_UCODE_TYPE_REGULAR) {
+                parsed.runtime_calib_flow_trigger = read_le32(tlv_data + 4U);
+                parsed.runtime_calib_event_trigger = read_le32(tlv_data + 8U);
+                parsed.runtime_calib_present = true;
+            } else if (ucode_type == IWL_UCODE_TYPE_INIT) {
+                parsed.init_calib_flow_trigger = read_le32(tlv_data + 4U);
+                parsed.init_calib_event_trigger = read_le32(tlv_data + 8U);
+                parsed.init_calib_present = true;
+            }
+        } else if (type == IWL_UCODE_TLV_CMD_VERSIONS) {
+            if ((length % 4U) != 0) return false;
+            for (uint32_t i = 0; i < length; i += 4U) {
+                if (tlv_data[i + 1U] != IWL_CMD_GROUP_LONG) continue;
+                if (tlv_data[i] == IWL_CMD_PHY_CONFIGURATION) {
+                    parsed.phy_cmd_version = tlv_data[i + 2U];
+                    parsed.phy_cmd_version_present = true;
+                } else if (tlv_data[i] == IWL_CMD_SCAN_CFG) {
+                    parsed.scan_cfg_cmd_version = tlv_data[i + 2U];
+                    parsed.scan_cfg_cmd_version_present = true;
+                } else if (tlv_data[i] == IWL_CMD_SCAN_REQ_UMAC) {
+                    parsed.scan_req_cmd_version = tlv_data[i + 2U];
+                    parsed.scan_req_cmd_version_present = true;
+                }
+            }
+        }
 
         if (type == IWL_UCODE_TLV_SEC_RT ||
             type == IWL_UCODE_TLV_SECURE_SEC_RT) {

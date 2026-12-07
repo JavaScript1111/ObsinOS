@@ -16,6 +16,7 @@
 #define NET_TEST_RESPONSE_CAP (64 * 1024)
 
 static struct netif g_netif;
+static bool g_lwip_initialized;
 static bool g_netif_ready;
 static uint8_t g_rx_frame[NET_FRAME_CAP];
 static uint8_t g_tx_frame[NET_FRAME_CAP];
@@ -97,9 +98,14 @@ static void netif_status_changed(struct netif* netif) {
 
 void NetInit(void) {
     g_netif_ready = false;
-    if (!DrvNetIsReady()) return;
-
+    g_lwip_initialized = false;
     lwip_init();
+    g_lwip_initialized = true;
+    if (!DrvNetIsReady()) {
+        HalPrintf("[NET] No e1000 adapter; lwIP remains available for a Wi-Fi netif.\n");
+        return;
+    }
+
     ip4_addr_t ip, mask, gateway;
     IP4_ADDR(&ip, 0, 0, 0, 0);
     IP4_ADDR(&mask, 0, 0, 0, 0);
@@ -134,8 +140,8 @@ void NetPoll(void) {
                 pbuf_free(packet);
             }
         }
-        sys_check_timeouts();
     }
+    if (g_lwip_initialized) sys_check_timeouts();
 
     if (!g_nettest_enabled || g_nettest_finished) return;
     if (HalGetTickCount() >= g_nettest_deadline) {
@@ -153,14 +159,16 @@ void NetPoll(void) {
 }
 
 bool NetHasDhcpLease(void) {
-    return g_netif_ready && dhcp_supplied_address(&g_netif);
+    /* Prefer lwIP's selected default route, which may be the secured Wi-Fi
+     * netif rather than the wired e1000 interface. */
+    return netif_default && dhcp_supplied_address(netif_default);
 }
 
 bool NetGetIpv4(uint8_t address[4]) {
-    if (!address || !NetHasDhcpLease()) return false;
-    address[0] = ip4_addr1(&g_netif.ip_addr);
-    address[1] = ip4_addr2(&g_netif.ip_addr);
-    address[2] = ip4_addr3(&g_netif.ip_addr);
-    address[3] = ip4_addr4(&g_netif.ip_addr);
+    if (!address || !NetHasDhcpLease() || !netif_default) return false;
+    address[0] = ip4_addr1(&netif_default->ip_addr);
+    address[1] = ip4_addr2(&netif_default->ip_addr);
+    address[2] = ip4_addr3(&netif_default->ip_addr);
+    address[3] = ip4_addr4(&netif_default->ip_addr);
     return true;
 }

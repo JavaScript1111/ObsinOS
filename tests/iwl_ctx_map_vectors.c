@@ -131,7 +131,7 @@ int main(void) {
         device.state != IWL_AX200_CONTEXT_READY ||
         !device.context_dma_prepared ||
         device.rx_buffers.length != IWL_AX200_RX_RING_ENTRIES * PAGE_SIZE ||
-        device.command_queue.length != 32U * 256U) {
+        device.command_queue.length != sizeof(IWL_AX200_HOST_CMD_RING)) {
         fprintf(stderr, "AX200 failed to assemble Gen2 boot DMA memory\n");
         return 1;
     }
@@ -226,15 +226,43 @@ int main(void) {
         return 1;
     }
 
-    /* Preserve a later firmware response for the future command consumer. */
+    /* Exercise the bounded host-command TX path against fake DMA/MMIO. */
+    const uint8_t hcmd_payload[] = {0x51, 0xA2};
+    uint16_t hcmd_sequence = UINT16_MAX;
+    if (!IwlAx200SubmitHostCommand(&device, 0x2A, 0x03, 1,
+                                  hcmd_payload, sizeof(hcmd_payload),
+                                  &hcmd_sequence) ||
+        hcmd_sequence != 0 || !device.command_pending ||
+        device.command_sequence_pending != hcmd_sequence ||
+        fake_csr[0x060U / 4U] != 1U ||
+        IwlAx200SubmitHostCommand(&device, 0x2A, 0x03, 1,
+                                  hcmd_payload, sizeof(hcmd_payload),
+                                  &hcmd_sequence)) {
+        fprintf(stderr, "AX200 command TX did not serialize and ring queue 0\n");
+        return 1;
+    }
+    uint8_t* command_tfd = (uint8_t*)(uintptr_t)
+        (device.command_queue.physical + MmGetHhdmOffset());
+    uint8_t* command_bytes = command_tfd + 32U * 256U;
+    if (command_tfd[0] != 1 || command_tfd[2] != 10 ||
+        command_bytes[0] != 0x2A || command_bytes[1] != 0x03 ||
+        command_bytes[2] != 0 || command_bytes[3] != 0 ||
+        command_bytes[4] != sizeof(hcmd_payload) ||
+        command_bytes[7] != 1 || command_bytes[8] != 0x51 ||
+        command_bytes[9] != 0xA2) {
+        fprintf(stderr, "AX200 command DMA slot contents were incorrect\n");
+        return 1;
+    }
+
+    /* A matching firmware response releases the one outstanding slot. */
     uint8_t* rx_buffer_2 = rx_buffer + PAGE_SIZE;
     rx_used_bytes[4] = 2;
     rx_status_bytes[0] = 2;
     rx_buffer_2[0] = 7; /* 4-byte packet header + 3-byte payload */
     rx_buffer_2[4] = 0x22;
     rx_buffer_2[5] = 0x0C;
-    rx_buffer_2[6] = 0x34;
-    rx_buffer_2[7] = 0x12;
+    rx_buffer_2[6] = (uint8_t)hcmd_sequence;
+    rx_buffer_2[7] = (uint8_t)(hcmd_sequence >> 8);
     rx_buffer_2[8] = 0xAA;
     rx_buffer_2[9] = 0xBB;
     rx_buffer_2[10] = 0xCC;
@@ -245,12 +273,25 @@ int main(void) {
     if (!IwlAx200PollFirmware(&device) || device.rx_read_index != 2 ||
         device.rx_write_index != 1 ||
         free_ring[0] != (device.rx_buffers.physical + PAGE_SIZE | 2U) ||
+        device.command_pending || !device.command_response_ready ||
         !IwlAx200PopNotification(&device, &event) ||
         event.command != 0x22 || event.group != 0x0C ||
-        event.sequence != 0x1234U || event.payload_length != 3 ||
+        event.sequence != hcmd_sequence || event.payload_length != 3 ||
         event.payload[0] != 0xAA || event.payload[1] != 0xBB ||
         event.payload[2] != 0xCC || event.payload_truncated) {
         fprintf(stderr, "AX200 RX notification was not copied for command handling\n");
+        return 1;
+    }
+    IWL_AX200_NOTIFICATION command_response;
+    if (!IwlAx200TakeHostCommandResponse(&device, hcmd_sequence,
+                                          &command_response) ||
+        command_response.command != 0x22 || command_response.group != 0x0C ||
+        command_response.payload_length != 3 ||
+        command_response.payload[0] != 0xAA ||
+        command_response.payload[1] != 0xBB ||
+        command_response.payload[2] != 0xCC ||
+        device.command_response_ready) {
+        fprintf(stderr, "AX200 matching host-command response was not retained safely\n");
         return 1;
     }
     IwlAx200ReleaseContextDma(&device);
