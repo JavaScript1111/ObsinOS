@@ -133,6 +133,24 @@ jobs:
               die "Do not know how to parse $type";
           }'''
           names_file.write_text(names_source[:switch_start] + new_switch + names_source[switch_end:])
+
+          parser_file = Path('external/webkit/WebCore/bindings/scripts/InFilesParser.pm')
+          parser_source = parser_file.read_text()
+          common_condition = '        if ($isParsingCommonParameters) {'
+          if parser_source.count(common_condition) != 1:
+              raise SystemExit('Expected one common-parameter parsing branch')
+          parser_source = parser_source.replace(
+              common_condition,
+              '        if ($isParsingCommonParameters && /^\\s*(namespace|namespacePrefix|namespaceURI|guardFactoryWith|tagsNullNamespace|attrsNullNamespace|exportStrings)(?:\\s*=|\\s*$)/) {'
+          )
+          per_tag_branch = '        } else {\n            # Parsing per-tag parameters.'
+          if parser_source.count(per_tag_branch) != 1:
+              raise SystemExit('Expected one per-tag parsing branch')
+          parser_source = parser_source.replace(
+              per_tag_branch,
+              '        } else {\n            $isParsingCommonParameters = 0;\n            # Parsing per-tag parameters.'
+          )
+          parser_file.write_text(parser_source)
           PY
           java -version
           javac -version
