@@ -253,7 +253,7 @@ jobs:
               raise SystemExit('Expected the libdex legacy extern-inline definition')
           dex_header.write_text(dex_source.replace(old_dex_inline, '# define DEX_INLINE static inline'))
 
-          sdl_config = Path('external/qemu/distrib/sdl-1.2.12/android/build/linux-x86/SDL_config.h')
+          sdl_config = Path('prebuilt/linux-x86/sdl/include/SDL/SDL_config.h')
           sdl_source = sdl_config.read_text()
           old_recursive_mutex = '#define SDL_THREAD_PTHREAD_RECURSIVE_MUTEX_NP 1'
           if sdl_source.count(old_recursive_mutex) != 1:
