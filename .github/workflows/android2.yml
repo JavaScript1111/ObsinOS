@@ -35,7 +35,7 @@ jobs:
             bc bison build-essential curl flex g++-multilib gcc-multilib \
             git gperf lib32ncurses5-dev lib32z1-dev libc6-dev-i386 \
             libbz2-dev libffi-dev libgl1-mesa-dev liblzma-dev \
-            libncurses5 libreadline-dev libsqlite3-dev libssl-dev \
+            libncurses5 libreadline-dev libsqlite3-dev libssl-dev libswitch-perl \
             libx11-dev libxml2-utils make unzip xsltproc zip zlib1g-dev
 
       - name: Build Python 2.7 for the Android 2.0 build scripts
