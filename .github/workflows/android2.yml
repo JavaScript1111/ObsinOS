@@ -112,10 +112,13 @@ jobs:
           if [ "$build_status" -ne 0 ]; then
             python3 - "$build_log" <<'PY'
           import pathlib
+          import re
           import sys
-          tail = '\n'.join(pathlib.Path(sys.argv[1]).read_text(errors='replace').splitlines()[-80:])[-12000:]
+          lines = pathlib.Path(sys.argv[1]).read_text(errors='replace').splitlines()
+          matches = [line for line in lines if re.search(r'error|failed|fatal|exception|cannot|no such file|no space|killed|make:\s+\*\*\*', line, re.I)]
+          tail = '\n'.join((matches[-30:] if matches else lines[-30:]))[-3000:]
           escaped = tail.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
-          print('::error title=Android build failure::' + escaped)
+          print('::error title=Android build diagnostics::' + escaped)
           PY
             exit "$build_status"
           fi
