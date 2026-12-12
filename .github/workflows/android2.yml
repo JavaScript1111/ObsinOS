@@ -280,6 +280,15 @@ jobs:
               old_javadoc_args,
               'javaNames.toList(), options.toList(), java.util.Collections.<javax.tools.JavaFileObject>emptyList(), breakiterator,'
           ))
+
+          vm_tests_make = Path('cts/tools/vm-tests/Android.mk')
+          vm_tests_source = vm_tests_make.read_text()
+          for module in ('cts-dalvik-buildutil', 'vm-tests'):
+              old_module = 'LOCAL_MODULE := ' + module
+              if vm_tests_source.count(old_module) != 1:
+                  raise SystemExit('Expected one CTS VM test module declaration: ' + module)
+              vm_tests_source = vm_tests_source.replace(old_module, old_module + '\nLOCAL_MODULE_TAGS := optional')
+          vm_tests_make.write_text(vm_tests_source)
           PY
           java -version
           javac -version
@@ -294,7 +303,7 @@ jobs:
           set +e
           {
             source build/envsetup.sh &&
-            lunch generic-userdebug &&
+            lunch generic-user &&
             make -j"$(nproc)" systemimage &&
             { test -s out/target/product/generic/system.img || { echo 'Expected system.img was not produced.'; exit 1; }; }
           } 2>&1 | tee "$build_log"
@@ -308,7 +317,9 @@ jobs:
           lines = pathlib.Path(sys.argv[1]).read_text(errors='replace').splitlines()
           pattern = re.compile(r'undefined reference|multiple definition|ld:|collect2:|error:|fatal|killed|make:\s+\*\*\*', re.I)
           matches = [f'{i + 1}: {line[:400]}' for i, line in enumerate(lines) if pattern.search(line) and len(line) < 2000]
-          tail = '\n'.join((matches[-25:] if matches else lines[-20:]))[-5000:]
+          failures = [i for i, line in enumerate(lines) if line.startswith('make: ***')]
+          context = [f'{i + 1}: {lines[i][:400]}' for failure in failures[-3:] for i in range(max(0, failure - 8), failure + 1)]
+          tail = '\n'.join((context + matches[-15:]) if context else (matches[-25:] if matches else lines[-20:]))[-5000:]
           escaped = tail.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
           print('::error title=Android build diagnostics::' + escaped)
           PY
