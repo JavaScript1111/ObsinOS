@@ -229,6 +229,13 @@ jobs:
           if adb_source.count(old_trace_declaration) != 1:
               raise SystemExit('Expected the legacy ADB trace-mask declaration')
           adb_header.write_text(adb_source.replace(old_trace_declaration, '  extern int     adb_trace_mask;'))
+
+          genext2fs_config = Path('external/genext2fs/config.h')
+          genext2fs_source = genext2fs_config.read_text()
+          old_major_config = '/* #undef MAJOR_IN_SYSMACROS */'
+          if genext2fs_source.count(old_major_config) != 1:
+              raise SystemExit('Expected the genext2fs sysmacros feature check')
+          genext2fs_config.write_text(genext2fs_source.replace(old_major_config, '#define MAJOR_IN_SYSMACROS 1'))
           PY
           java -version
           javac -version
