@@ -243,6 +243,13 @@ jobs:
           if jdwpspy_source.count(old_inline) != 1:
               raise SystemExit('Expected the legacy JDWP spy inline definition')
           jdwpspy_header.write_text(jdwpspy_source.replace(old_inline, '# define INLINE static inline'))
+
+          dex_header = Path('dalvik/libdex/DexFile.h')
+          dex_source = dex_header.read_text()
+          old_dex_inline = '# define DEX_INLINE extern __inline__'
+          if dex_source.count(old_dex_inline) != 1:
+              raise SystemExit('Expected the libdex legacy extern-inline definition')
+          dex_header.write_text(dex_source.replace(old_dex_inline, '# define DEX_INLINE static inline'))
           PY
           java -version
           javac -version
