@@ -294,7 +294,7 @@ jobs:
           set +e
           {
             source build/envsetup.sh &&
-            lunch generic-eng &&
+            lunch generic-userdebug &&
             make -j3 systemimage &&
             { test -s out/target/product/generic/system.img || { echo 'Expected system.img was not produced.'; exit 1; }; }
           } > "$build_log" 2>&1
