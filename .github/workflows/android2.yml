@@ -314,22 +314,38 @@ jobs:
               vm_tests_source = vm_tests_source.replace(old_module, old_module + '\nLOCAL_MODULE_TAGS := optional')
           vm_tests_make.write_text(vm_tests_source)
 
+          def format_packages(packages):
+              slash = chr(92)
+              entries = [
+                  '    ' + package + (' ' + slash if index < len(packages) - 1 else '')
+                  for index, package in enumerate(packages)
+              ]
+              newline = chr(10)
+              return 'PRODUCT_PACKAGES := ' + slash + newline + newline.join(entries)
+
           generic_product = Path('build/target/product/generic.mk')
           generic_source = generic_product.read_text()
-          for package in ('Email', 'Updater', 'Bluetooth', 'LatinIME', 'DrmProvider'):
-              package_line = '    ' + package + ' ' + chr(92) + '\n'
-              if generic_source.count(package_line) != 1:
-                  raise SystemExit('Expected one optional generic package entry: ' + package)
-              generic_source = generic_source.replace(package_line, '')
+          generic_marker = 'PRODUCT_PACKAGES := '
+          if generic_source.count(generic_marker) != 1:
+              raise SystemExit('Expected one generic product package list')
+          generic_start = generic_source.index(generic_marker)
+          generic_end = generic_source.index(chr(10) * 2 + '$(call inherit-product', generic_start)
+          generic_packages = ['Calculator', 'CertInstaller', 'Settings']
+          generic_source = generic_source[:generic_start] + format_packages(generic_packages) + generic_source[generic_end:]
           generic_product.write_text(generic_source)
 
           core_product = Path('build/target/product/core.mk')
           core_source = core_product.read_text()
-          for package in ('HTMLViewer', 'PicoTts', 'TtsService'):
-              package_line = '    ' + package + ' ' + chr(92) + '\n'
-              if core_source.count(package_line) != 1:
-                  raise SystemExit('Expected one optional core package entry: ' + package)
-              core_source = core_source.replace(package_line, '')
+          if core_source.count(generic_marker) != 1:
+              raise SystemExit('Expected one core product package list')
+          core_start = core_source.index(generic_marker)
+          core_end = len(core_source.rstrip(chr(10)))
+          core_packages = [
+              'framework-res', 'Browser', 'Contacts', 'Launcher',
+              'ApplicationsProvider', 'ContactsProvider', 'DownloadProvider',
+              'MediaProvider', 'SettingsProvider', 'VpnServices', 'PackageInstaller',
+          ]
+          core_source = core_source[:core_start] + format_packages(core_packages) + core_source[core_end:]
           core_product.write_text(core_source)
 
           launcher_manifest = Path('packages/apps/Launcher2/AndroidManifest.xml')
