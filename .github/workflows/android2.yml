@@ -242,15 +242,16 @@ jobs:
           } > "$build_log" 2>&1
           build_status=$?
           set -e
-          tail -n 80 "$build_log"
+          tail -n 20 "$build_log" | cut -c1-400
           if [ "$build_status" -ne 0 ]; then
             python3 - "$build_log" <<'PY'
           import pathlib
           import re
           import sys
           lines = pathlib.Path(sys.argv[1]).read_text(errors='replace').splitlines()
-          matches = [line for line in lines if re.search(r'error|failed|fatal|exception|cannot|no such file|no space|killed|make:\s+\*\*\*', line, re.I)]
-          tail = '\n'.join((matches[-30:] if matches else lines[-30:]))[-3000:]
+          pattern = re.compile(r'undefined reference|multiple definition|ld:|collect2:|error:|fatal|killed|make:\s+\*\*\*', re.I)
+          matches = [f'{i + 1}: {line[:400]}' for i, line in enumerate(lines) if pattern.search(line) and len(line) < 2000]
+          tail = '\n'.join((matches[-25:] if matches else lines[-20:]))[-5000:]
           escaped = tail.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
           print('::error title=Android build diagnostics::' + escaped)
           PY
