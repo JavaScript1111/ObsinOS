@@ -35,9 +35,11 @@ jobs:
         run: make qemu-internet-test
 
       - name: Upload bootable images
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: obsinos-boot-images
           path: |
             obsinos.iso
             obsinos.img
+          if-no-files-found: ignore
