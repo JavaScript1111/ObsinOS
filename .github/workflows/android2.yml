@@ -94,7 +94,9 @@ jobs:
         working-directory: android-2.0
         shell: bash
         run: |
-          set -euo pipefail
+          # Old envsetup scripts read unset shell variables, so do not enable nounset.
+          set -eo pipefail
+          set -x
           source build/envsetup.sh
           lunch generic-eng
           make -j2 droid
