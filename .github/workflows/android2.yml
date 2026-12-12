@@ -72,7 +72,7 @@ jobs:
           cp "$GITHUB_WORKSPACE/.github/android2/default.xml" .repo/manifests/default.xml
           python3 "$RUNNER_TEMP/git-repo/repo" sync -c -j4 --force-sync
 
-      - name: Allow JDK 8 and select the bundled Java 5 compiler
+      - name: Adapt the legacy Java compiler for JDK 8
         working-directory: android-2.0
         shell: bash
         run: |
@@ -86,8 +86,14 @@ jobs:
           if content.count(old) != 2:
               raise SystemExit('Expected exactly two Java 1.5 checks in build/core/main.mk')
           check_file.write_text(content.replace(old, new))
+
+          javac_file = Path('build/core/combo/javac.mk')
+          javac_rules = javac_file.read_text()
+          old_target = '-target 1.5'
+          if javac_rules.count(old_target) != 3:
+              raise SystemExit('Expected three legacy javac target flags')
+          javac_file.write_text(javac_rules.replace(old_target, '-source 1.5 -target 1.5'))
           PY
-          test -s prebuilt/common/ecj/ecj.jar
           java -version
           javac -version
 
@@ -97,7 +103,6 @@ jobs:
         run: |
           # Old envsetup scripts read unset shell variables, so do not enable nounset.
           set -eo pipefail
-          export CUSTOM_JAVA_COMPILER=eclipse
           build_log="$RUNNER_TEMP/android2-build.log"
           set +e
           {
