@@ -237,7 +237,7 @@ jobs:
           {
             source build/envsetup.sh &&
             lunch generic-eng &&
-            make -j2 droid &&
+            make -j"$(nproc)" systemimage &&
             { test -s out/target/product/generic/system.img || { echo 'Expected system.img was not produced.'; exit 1; }; }
           } > "$build_log" 2>&1
           build_status=$?
