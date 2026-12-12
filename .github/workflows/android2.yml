@@ -270,6 +270,16 @@ jobs:
           #endif
           '''
           qemu_misc.write_text(qemu_source.replace(stdlib_include, stdlib_include + sdl_compat.lstrip()))
+
+          doclet_file = Path('cts/tools/signature-tools/src/signature/converter/doclet/DocletFactory.java')
+          doclet_source = doclet_file.read_text()
+          old_javadoc_args = 'javaNames.toList(), options.toList(), breakiterator,'
+          if doclet_source.count(old_javadoc_args) != 1:
+              raise SystemExit('Expected the legacy JavadocTool argument list')
+          doclet_file.write_text(doclet_source.replace(
+              old_javadoc_args,
+              'javaNames.toList(), options.toList(), java.util.Collections.<javax.tools.JavaFileObject>emptyList(), breakiterator,'
+          ))
           PY
           java -version
           javac -version
