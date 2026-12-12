@@ -281,6 +281,32 @@ jobs:
               'javaNames.toList(), options.toList(), java.util.Collections.<javax.tools.JavaFileObject>emptyList(), breakiterator,'
           ))
 
+          preload_scanner = Path('external/webkit/WebCore/html/PreloadScanner.cpp')
+          preload_source = preload_scanner.read_text()
+          old_entity_include = '''// Use __GNUC__ instead of PLATFORM(GCC) to stay consistent with the gperf generated c file
+#ifdef __GNUC__
+// The main tokenizer includes this too so we are getting two copies of the data. However, this way the code gets inlined.
+#include "HTMLEntityNames.c"
+#else
+// Not inlined for non-GCC compilers
+struct Entity {
+    const char* name;
+    int code;
+};
+const struct Entity* findEntity(register const char* str, register unsigned int len);
+#endif
+'''
+          new_entity_declaration = '''// HTMLTokenizer.cpp includes the generated table once; share its lookup here.
+struct Entity {
+    const char* name;
+    int code;
+};
+const struct Entity* findEntity(register const char* str, register unsigned int len);
+'''
+          if preload_source.count(old_entity_include) != 1:
+              raise SystemExit('Expected the duplicate generated HTML entity table include')
+          preload_scanner.write_text(preload_source.replace(old_entity_include, new_entity_declaration))
+
           vm_tests_make = Path('cts/tools/vm-tests/Android.mk')
           vm_tests_source = vm_tests_make.read_text()
           for module in ('cts-dalvik-buildutil', 'vm-tests'):
