@@ -79,6 +79,7 @@ jobs:
           set -euo pipefail
           python3 - <<'PY'
           from pathlib import Path
+          import re
 
           check_file = Path('build/core/main.mk')
           content = check_file.read_text()
@@ -158,6 +159,21 @@ jobs:
           if clearsilver_source.count(old_varargs) != 3:
               raise SystemExit('Expected three ClearSilver C99 variadic macros')
           clearsilver_header.write_text(clearsilver_source.replace(old_varargs, 'e,f,##__VA_ARGS__'))
+
+          config_file = Path('build/core/config.mk')
+          config_source = config_file.read_text()
+          old_cppflags = 'COMMON_GLOBAL_CPPFLAGS:= $(COMMON_GLOBAL_CFLAGS) -Wsign-promo'
+          if config_source.count(old_cppflags) != 1:
+              raise SystemExit('Expected the common Android C++ flags definition')
+          config_file.write_text(config_source.replace(old_cppflags, old_cppflags + ' -std=gnu++98 -fpermissive'))
+
+          types_file = Path('frameworks/base/include/utils/TypeHelpers.h')
+          types_source = types_file.read_text()
+          pattern = r'template<>[ \t]*\n(?=template <typename K, typename V>\nstruct trait_trivial_(?:ctor|dtor|copy|move))'
+          types_source, replacements = re.subn(pattern, '', types_source)
+          if replacements != 4:
+              raise SystemExit('Expected four invalid legacy TypeHelpers partial specializations')
+          types_file.write_text(types_source)
           PY
           java -version
           javac -version
