@@ -184,6 +184,15 @@ jobs:
               yacc_recipe,
               yacc_recipe + "$(hide) sed -i 's/\\.hpp\"/.h\"/g' $@\n"
           ))
+
+          fst_file = Path('external/srec/tools/thirdparty/OpenFst/fst/lib/fst.h')
+          fst_source = fst_file.read_text()
+          for symbol in ('isymbols_', 'osymbols_'):
+              old_copy = 'new SymbolTable(impl.' + symbol + ')'
+              if fst_source.count(old_copy) != 1:
+                  raise SystemExit('Expected OpenFst SymbolTable pointer copy for ' + symbol)
+              fst_source = fst_source.replace(old_copy, 'new SymbolTable(*impl.' + symbol + ')')
+          fst_file.write_text(fst_source)
           PY
           java -version
           javac -version
