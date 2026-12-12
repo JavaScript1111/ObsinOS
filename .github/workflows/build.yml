@@ -50,18 +50,29 @@ jobs:
       - name: Verify real Internet path in QEMU
         run: make qemu-internet-test
 
-      - name: Upload x86-64 bootable ISO (extract .iso from the artifact ZIP)
+      - name: Explain v86 ISO artifact contents
+        if: always()
+        run: |
+          cat > v86-README.txt <<'EOF'
+          FOR v86 x86-64: extract obsinos.iso from this downloaded artifact ZIP, then select obsinos.iso as the CD/ISO.
+          Do not select this ZIP, the separate .img hard-disk artifact, or android-2.0-generic-arm-system-image.zip.
+          The Android ARM system image is not an ISO and cannot boot in the v86 x86-64 BIOS emulator.
+          EOF
+
+      - name: Upload x86-64 bootable ISO for v86 (extract obsinos.iso from ZIP)
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: obsinos-x86_64-bootable-ISO
-          path: obsinos.iso
+          name: v86-x86_64-BOOTABLE-ISO-extract-obsinos.iso
+          path: |
+            obsinos.iso
+            v86-README.txt
           if-no-files-found: ignore
 
       - name: Upload x86-64 raw hard-disk image
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: obsinos-x86_64-bootable-HDD-raw
+          name: obsinos-x86_64-HDD-raw-img-not-ISO
           path: obsinos.img
           if-no-files-found: ignore
