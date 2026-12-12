@@ -49,7 +49,7 @@ jobs:
           cd "$RUNNER_TEMP/cpython-2.7"
           CFLAGS='-O2 -fcommon -Wno-error=implicit-function-declaration' \
             ./configure --prefix="$RUNNER_TEMP/python2" --with-ensurepip=no
-          make -j2
+          make -j"$(nproc)"
           make install
           ln -sf python2.7 "$RUNNER_TEMP/python2/bin/python"
           echo "$RUNNER_TEMP/python2/bin" >> "$GITHUB_PATH"
@@ -295,12 +295,11 @@ jobs:
           {
             source build/envsetup.sh &&
             lunch generic-userdebug &&
-            make -j3 systemimage &&
+            make -j"$(nproc)" systemimage &&
             { test -s out/target/product/generic/system.img || { echo 'Expected system.img was not produced.'; exit 1; }; }
-          } > "$build_log" 2>&1
-          build_status=$?
+          } 2>&1 | tee "$build_log"
+          build_status=${PIPESTATUS[0]}
           set -e
-          tail -n 20 "$build_log" | cut -c1-400
           if [ "$build_status" -ne 0 ]; then
             python3 - "$build_log" <<'PY'
           import pathlib
