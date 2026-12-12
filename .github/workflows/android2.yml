@@ -32,7 +32,7 @@ jobs:
         run: |
           sudo dpkg --add-architecture i386
           sudo apt-get update
-          sudo apt-get install -y libx11-dev:i386
+          sudo apt-get install -y libx11-dev:i386 libreadline-dev:i386
           sudo apt-get install -y \
             bc bison build-essential curl flex g++-multilib gcc-multilib \
             git gperf lib32ncurses5-dev lib32z1-dev libc6-dev-i386 \
@@ -252,6 +252,13 @@ jobs:
           if dex_source.count(old_dex_inline) != 1:
               raise SystemExit('Expected the libdex legacy extern-inline definition')
           dex_header.write_text(dex_source.replace(old_dex_inline, '# define DEX_INLINE static inline'))
+
+          sdl_config = Path('external/qemu/distrib/sdl-1.2.12/android/build/linux-x86/SDL_config.h')
+          sdl_source = sdl_config.read_text()
+          old_recursive_mutex = '#define SDL_THREAD_PTHREAD_RECURSIVE_MUTEX_NP 1'
+          if sdl_source.count(old_recursive_mutex) != 1:
+              raise SystemExit('Expected the legacy SDL recursive mutex configuration')
+          sdl_config.write_text(sdl_source.replace(old_recursive_mutex, '#define SDL_THREAD_PTHREAD_RECURSIVE_MUTEX 1'))
           PY
           java -version
           javac -version
