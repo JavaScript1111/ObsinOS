@@ -237,7 +237,7 @@ jobs:
           {
             source build/envsetup.sh &&
             lunch generic-eng &&
-            make -j"$(nproc)" systemimage &&
+            make -j3 systemimage &&
             { test -s out/target/product/generic/system.img || { echo 'Expected system.img was not produced.'; exit 1; }; }
           } > "$build_log" 2>&1
           build_status=$?
