@@ -72,13 +72,14 @@ jobs:
           cp "$GITHUB_WORKSPACE/.github/android2/default.xml" .repo/manifests/default.xml
           python3 "$RUNNER_TEMP/git-repo/repo" sync -c -j4 --force-sync
 
-      - name: Adapt the legacy Java compiler for JDK 8
+      - name: Apply JDK 8 compatibility patches to Android Java sources
         working-directory: android-2.0
         shell: bash
         run: |
           set -euo pipefail
           python3 - <<'PY'
           from pathlib import Path
+
           check_file = Path('build/core/main.mk')
           content = check_file.read_text()
           old = r'1\.5'
@@ -93,6 +94,20 @@ jobs:
           if javac_rules.count(old_target) != 3:
               raise SystemExit('Expected three legacy javac target flags')
           javac_file.write_text(javac_rules.replace(old_target, '-source 1.5 -target 1.5'))
+
+          enum_file = Path('dalvik/libcore/luni/src/main/java/java/lang/Enum.java')
+          enum_source = enum_file.read_text()
+          old_enum = 'return ordinal - o.ordinal;'
+          if enum_source.count(old_enum) != 1:
+              raise SystemExit('Expected Enum.compareTo implementation')
+          enum_file.write_text(enum_source.replace(old_enum, 'return ordinal - o.ordinal();'))
+
+          enum_map_file = Path('dalvik/libcore/luni/src/main/java/java/util/EnumMap.java')
+          enum_map_source = enum_map_file.read_text()
+          old_map = 'return type.get(new MapEntry('
+          if enum_map_source.count(old_map) != 1:
+              raise SystemExit('Expected EnumMap iterator value conversion')
+          enum_map_file.write_text(enum_map_source.replace(old_map, 'return (E) type.get(new MapEntry('))
           PY
           java -version
           javac -version
