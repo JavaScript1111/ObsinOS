@@ -322,15 +322,30 @@ jobs:
 
           generic_product = Path('build/target/product/generic.mk')
           generic_source = generic_product.read_text()
-          for package in ('Email', 'Updater'):
-              package_line = '    ' + package + ' \\\n'
+          for package in ('Email', 'Updater', 'Bluetooth'):
+              package_line = '    ' + package + ' ' + chr(92) + '\n'
               if generic_source.count(package_line) != 1:
                   raise SystemExit('Expected one optional generic package entry: ' + package)
               generic_source = generic_source.replace(package_line, '')
           generic_product.write_text(generic_source)
+
+          core_product = Path('build/target/product/core.mk')
+          core_source = core_product.read_text()
+          package_line = '    HTMLViewer ' + chr(92) + '\n'
+          if core_source.count(package_line) != 1:
+              raise SystemExit('Expected one optional HTMLViewer package entry')
+          core_product.write_text(core_source.replace(package_line, ''))
           PY
           java -version
           javac -version
+
+      - name: Restore Android C/C++ compiler cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.ccache
+          key: android2-ccache-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: |
+            android2-ccache-${{ runner.os }}-
 
       - name: Build Android 2.0 generic ARM system image
         working-directory: android-2.0
@@ -338,6 +353,9 @@ jobs:
         run: |
           # Old envsetup scripts read unset shell variables, so do not enable nounset.
           set -eo pipefail
+          export USE_CCACHE=1
+          export CCACHE_DIR="$HOME/.ccache"
+          mkdir -p "$CCACHE_DIR"
           build_log="$RUNNER_TEMP/android2-build.log"
           set +e
           {
@@ -348,6 +366,7 @@ jobs:
           } 2>&1 | tee "$build_log"
           build_status=${PIPESTATUS[0]}
           set -e
+          prebuilt/linux-x86/ccache/ccache -s || true
           if [ "$build_status" -ne 0 ]; then
             python3 - "$build_log" <<'PY'
           import pathlib
@@ -364,6 +383,13 @@ jobs:
           PY
             exit "$build_status"
           fi
+
+      - name: Save Android C/C++ compiler cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.ccache
+          key: android2-ccache-${{ runner.os }}-${{ github.run_id }}
 
       - name: Upload Android system image
         uses: actions/upload-artifact@v4
