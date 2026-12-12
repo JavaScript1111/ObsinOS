@@ -35,7 +35,7 @@ jobs:
             bc bison build-essential curl flex g++-multilib gcc-multilib \
             git gperf lib32ncurses5-dev lib32z1-dev libc6-dev-i386 \
             libbz2-dev libffi-dev libgl1-mesa-dev liblzma-dev \
-            libncurses5 libreadline-dev libsqlite3-dev libssl-dev libswitch-perl \
+            libncurses5 libreadline-dev libsqlite3-dev libssl-dev \
             libx11-dev libxml2-utils make unzip xsltproc zip zlib1g-dev
 
       - name: Build Python 2.7 for the Android 2.0 build scripts
@@ -115,6 +115,24 @@ jobs:
           if jdiff_source.count(old_parameter) != 2:
               raise SystemExit('Expected two JDiff Parameter declarations')
           jdiff_file.write_text(jdiff_source.replace(old_parameter, 'com.sun.javadoc.Parameter[] params ='))
+
+          names_file = Path('external/webkit/WebCore/dom/make_names.pl')
+          names_source = names_file.read_text()
+          names_source = names_source.replace('use Switch;\n', '')
+          old_switch_start = '    switch ($type) {'
+          old_switch_end = '\n    }\n\n    close($names);'
+          if names_source.count(old_switch_start) != 1 or names_source.count(old_switch_end) != 1:
+              raise SystemExit('Expected one legacy Switch block in make_names.pl')
+          switch_start = names_source.index(old_switch_start)
+          switch_end = names_source.index(old_switch_end, switch_start) + len('\n    }')
+          new_switch = '''    if ($type eq "tags") {
+              $InParser->parse($names, \&parametersHandler, \&tagsHandler);
+          } elsif ($type eq "attrs") {
+              $InParser->parse($names, \&parametersHandler, \&attrsHandler);
+          } else {
+              die "Do not know how to parse $type";
+          }'''
+          names_file.write_text(names_source[:switch_start] + new_switch + names_source[switch_end:])
           PY
           java -version
           javac -version
