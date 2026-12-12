@@ -259,6 +259,16 @@ jobs:
           if sdl_source.count(old_recursive_mutex) != 1:
               raise SystemExit('Expected the legacy SDL recursive mutex configuration')
           sdl_config.write_text(sdl_source.replace(old_recursive_mutex, '#define SDL_THREAD_PTHREAD_RECURSIVE_MUTEX 1'))
+
+          sdl_mutex = Path('external/qemu/distrib/sdl-1.2.12/src/thread/pthread/SDL_sysmutex.c')
+          mutex_source = sdl_mutex.read_text()
+          old_np_mutex = 'pthread_mutexattr_setkind_np(&attr, PTHREAD_MUTEX_RECURSIVE_NP);'
+          if mutex_source.count(old_np_mutex) != 1:
+              raise SystemExit('Expected the obsolete SDL pthread mutex API')
+          sdl_mutex.write_text(mutex_source.replace(
+              old_np_mutex,
+              'pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);'
+          ))
           PY
           java -version
           javac -version
