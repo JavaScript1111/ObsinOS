@@ -236,6 +236,13 @@ jobs:
           if genext2fs_source.count(old_major_config) != 1:
               raise SystemExit('Expected the genext2fs sysmacros feature check')
           genext2fs_config.write_text(genext2fs_source.replace(old_major_config, '#define MAJOR_IN_SYSMACROS 1'))
+
+          jdwpspy_header = Path('development/tools/jdwpspy/Common.h')
+          jdwpspy_source = jdwpspy_header.read_text()
+          old_inline = '# define INLINE extern inline'
+          if jdwpspy_source.count(old_inline) != 1:
+              raise SystemExit('Expected the legacy JDWP spy inline definition')
+          jdwpspy_header.write_text(jdwpspy_source.replace(old_inline, '# define INLINE static inline'))
           PY
           java -version
           javac -version
