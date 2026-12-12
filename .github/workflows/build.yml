@@ -17,29 +17,51 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential nasm xorriso git gdisk mtools qemu-system-x86
+          sudo apt-get install -y build-essential nasm xorriso git gdisk mtools qemu-system-x86 ccache
+
+      - name: Restore C compiler cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: obsinos-ccache-${{ runner.os }}-${{ hashFiles('Makefile') }}-${{ github.run_id }}
+          restore-keys: |
+            obsinos-ccache-${{ runner.os }}-${{ hashFiles('Makefile') }}-
+            obsinos-ccache-${{ runner.os }}-
 
       - name: Fetch Limine, LVGL, and lwIP
         run: make deps
 
-      - name: Build ObsinOS ELF
-        run: make -j$(nproc) elf
-
-      - name: Run host-side regression tests
-        run: make test
+      - name: Build and run tests (parallel, cached)
+        run: |
+          ccache --max-size=2G
+          ccache --zero-stats
+          make -j"$(nproc)" CC="ccache gcc" AS="ccache gcc" elf test
+          ccache --show-stats
 
       - name: Build bootable images
-        run: make iso hdd
+        run: make -j"$(nproc)" CC="ccache gcc" AS="ccache gcc" iso hdd
+
+      - name: Verify bootable x86-64 ISO
+        run: |
+          test -s obsinos.iso
+          xorriso -indev obsinos.iso -toc >/dev/null
+          xorriso -indev obsinos.iso -report_el_torito plain
 
       - name: Verify real Internet path in QEMU
         run: make qemu-internet-test
 
-      - name: Upload bootable images
+      - name: Upload x86-64 bootable ISO (extract .iso from the artifact ZIP)
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: obsinos-boot-images
-          path: |
-            obsinos.iso
-            obsinos.img
+          name: obsinos-x86_64-bootable-ISO
+          path: obsinos.iso
+          if-no-files-found: ignore
+
+      - name: Upload x86-64 raw hard-disk image
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: obsinos-x86_64-bootable-HDD-raw
+          path: obsinos.img
           if-no-files-found: ignore
