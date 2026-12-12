@@ -108,6 +108,13 @@ jobs:
           if enum_map_source.count(old_map) != 1:
               raise SystemExit('Expected EnumMap iterator value conversion')
           enum_map_file.write_text(enum_map_source.replace(old_map, 'return (E) type.get(new MapEntry('))
+
+          jdiff_file = Path('external/jdiff/src/jdiff/RootDocToXML.java')
+          jdiff_source = jdiff_file.read_text()
+          old_parameter = 'Parameter[] params ='
+          if jdiff_source.count(old_parameter) != 2:
+              raise SystemExit('Expected two JDiff Parameter declarations')
+          jdiff_file.write_text(jdiff_source.replace(old_parameter, 'com.sun.javadoc.Parameter[] params ='))
           PY
           java -version
           javac -version
