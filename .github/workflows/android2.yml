@@ -200,6 +200,17 @@ jobs:
           if elfutils_source.count(old_stpcpy_define) != 1:
               raise SystemExit('Expected the elfutils stpcpy compatibility define')
           elfutils_makefile.write_text(elfutils_source.replace(old_stpcpy_define, '-Dstpcpy=stpcpy'))
+
+          gtest_file = Path('external/gtest/test/gtest-filepath_test.cc')
+          gtest_source = gtest_file.read_text()
+          platform_includes = '#endif  // _WIN32_WCE\n\nnamespace testing {'
+          if gtest_source.count(platform_includes) != 1:
+              raise SystemExit('Expected the Google Test platform include section')
+          gtest_source = gtest_source.replace(
+              platform_includes,
+              '#endif  // _WIN32_WCE\n\n#ifndef _WIN32\n#include <unistd.h>\n#endif\n\nnamespace testing {'
+          )
+          gtest_file.write_text(gtest_source)
           PY
           java -version
           javac -version
