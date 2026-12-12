@@ -298,6 +298,13 @@ jobs:
               raise SystemExit('Expected the duplicate generated HTML entity table include')
           preload_scanner.write_text(preload_source.replace(old_entity_include, new_entity_declaration))
 
+          qemu_hw_config = Path('external/qemu/android/tools/gen-hw-config.py')
+          qemu_hw_source = qemu_hw_config.read_text()
+          old_output_mode = 'out = open(targetFile,"wb")'
+          if qemu_hw_source.count(old_output_mode) != 1:
+              raise SystemExit('Expected the Python 2 binary-mode header generator output')
+          qemu_hw_config.write_text(qemu_hw_source.replace(old_output_mode, 'out = open(targetFile,"w")'))
+
           vm_tests_make = Path('cts/tools/vm-tests/Android.mk')
           vm_tests_source = vm_tests_make.read_text()
           for module in ('cts-dalvik-buildutil', 'vm-tests'):
@@ -309,7 +316,7 @@ jobs:
 
           generic_product = Path('build/target/product/generic.mk')
           generic_source = generic_product.read_text()
-          for package in ('Email', 'Updater', 'Bluetooth'):
+          for package in ('Email', 'Updater', 'Bluetooth', 'LatinIME'):
               package_line = '    ' + package + ' ' + chr(92) + '\n'
               if generic_source.count(package_line) != 1:
                   raise SystemExit('Expected one optional generic package entry: ' + package)
@@ -322,6 +329,15 @@ jobs:
           if core_source.count(package_line) != 1:
               raise SystemExit('Expected one optional HTMLViewer package entry')
           core_product.write_text(core_source.replace(package_line, ''))
+
+          launcher_manifest = Path('packages/apps/Launcher2/AndroidManifest.xml')
+          launcher_source = launcher_manifest.read_text()
+          old_orientation = 'android:screenOrientation="nosensor"'
+          if launcher_source.count(old_orientation) != 1:
+              raise SystemExit('Expected one Launcher orientation declaration')
+          launcher_manifest.write_text(launcher_source.replace(
+              old_orientation, 'android:screenOrientation="landscape"'
+          ))
 
           # The Android 2.0 build scripts predate Python 3. Convert the host
           # scripts used by systemimage so the build can use Ubuntu's Python 3.
