@@ -1,0 +1,168 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<manifest>
+
+  <remote name="aosp" fetch="https://github.com/aosp-mirror-neo" />
+  <remote name="aosp-original" fetch="https://github.com/aosp-mirror" />
+  <remote name="cts-mirror" fetch="https://github.com/jpxiong" />
+  <default revision="refs/tags/android-2.0_r1"
+           remote="aosp"
+           sync-j="4" />
+
+  <project path="build" name="platform_build">
+    <copyfile src="core/root.mk" dest="Makefile" />
+  </project>
+
+  <project path="bionic" name="platform_bionic" />
+
+  <project path="bootable/bootloader/legacy" name="platform_bootable_bootloader_legacy" />
+  <project path="bootable/diskinstaller" name="platform_bootable_diskinstaller" />
+  <project path="bootable/recovery" name="platform_bootable_recovery" />
+
+  <project path="cts" name="platform_cts" remote="cts-mirror" />
+  <project path="dalvik" name="platform_dalvik" />
+  <project path="development" name="platform_development" remote="aosp-original" />
+
+  <project path="external/aes" name="platform_external_aes" />
+  <project path="external/apache-http" name="platform_external_apache-http" />
+  <project path="external/astl" name="platform_external_astl" />
+  <project path="external/bison" name="platform_external_bison" />
+  <project path="external/blktrace" name="platform_external_blktrace" />
+  <project path="external/bluetooth/bluez" name="platform_external_bluetooth_bluez" />
+  <project path="external/bluetooth/glib" name="platform_external_bluetooth_glib" />
+  <project path="external/bluetooth/hcidump" name="platform_external_bluetooth_hcidump" />
+  <project path="external/bsdiff" name="platform_external_bsdiff" />
+  <project path="external/bzip2" name="platform_external_bzip2" />
+  <project path="external/clearsilver" name="platform_external_clearsilver" />
+  <project path="external/dbus" name="platform_external_dbus" />
+  <project path="external/dhcpcd" name="platform_external_dhcpcd" />
+  <project path="external/dosfstools" name="platform_external_dosfstools" />
+  <project path="external/dropbear" name="platform_external_dropbear" />
+  <project path="external/e2fsprogs" name="platform_external_e2fsprogs" />
+  <project path="external/elfcopy" name="platform_external_elfcopy" />
+  <project path="external/elfutils" name="platform_external_elfutils" />
+  <project path="external/embunit" name="platform_external_embunit" />
+  <project path="external/emma" name="platform_external_emma" />
+  <project path="external/esd" name="platform_external_esd" />
+  <project path="external/expat" name="platform_external_expat" />
+  <project path="external/fdlibm" name="platform_external_fdlibm" />
+  <project path="external/freetype" name="platform_external_freetype" />
+  <project path="external/fsck_msdos" name="platform_external_fsck_msdos" />
+  <project path="external/gdata" name="platform_external_gdata" />
+  <project path="external/genext2fs" name="platform_external_genext2fs" />
+  <project path="external/giflib" name="platform_external_giflib" />
+  <project path="external/googleclient" name="platform_external_googleclient" />
+  <project path="external/grub" name="platform_external_grub" />
+  <project path="external/gtest" name="platform_external_gtest" />
+  <project path="external/icu4c" name="platform_external_icu4c" />
+  <project path="external/ipsec-tools" name="platform_external_ipsec-tools" />
+  <project path="external/iptables" name="platform_external_iptables" />
+  <project path="external/jdiff" name="platform_external_jdiff" />
+  <project path="external/jhead" name="platform_external_jhead" />
+  <project path="external/jpeg" name="platform_external_jpeg" />
+  <project path="external/junit" name="platform_external_junit" />
+  <project path="external/lcc" name="platform_external_lcc" />
+  <project path="external/libffi" name="platform_external_libffi" />
+  <project path="external/libpcap" name="platform_external_libpcap" />
+  <project path="external/libpng" name="platform_external_libpng" />
+  <project path="external/libxml2" name="platform_external_libxml2" />
+  <project path="external/mtpd" name="platform_external_mtpd" />
+  <project path="external/netcat" name="platform_external_netcat" />
+  <project path="external/netperf" name="platform_external_netperf" />
+  <project path="external/neven" name="platform_external_neven" />
+  <project path="external/opencore" name="platform_external_opencore" />
+  <project path="external/openssl" name="platform_external_openssl" />
+  <project path="external/openvpn" name="platform_external_openvpn" />
+  <project path="external/oprofile" name="platform_external_oprofile" />
+  <project path="external/ping" name="platform_external_ping" />
+  <project path="external/ppp" name="platform_external_ppp" />
+  <project path="external/proguard" name="platform_external_proguard" />
+  <project path="external/protobuf" name="platform_external_protobuf" />
+  <project path="external/qemu" name="platform_external_qemu" />
+  <project path="external/safe-iop" name="platform_external_safe-iop" />
+  <project path="external/skia" name="platform_external_skia" />
+  <project path="external/sonivox" name="platform_external_sonivox" />
+  <project path="external/speex" name="platform_external_speex" />
+  <project path="external/sqlite" name="platform_external_sqlite" />
+  <project path="external/srec" name="platform_external_srec" />
+  <project path="external/strace" name="platform_external_strace" />
+  <project path="external/svox" name="platform_external_svox" />
+  <project path="external/tagsoup" name="platform_external_tagsoup" />
+  <project path="external/tcpdump" name="platform_external_tcpdump" />
+  <project path="external/tesseract" name="platform_external_tesseract" />
+  <project path="external/tinyxml" name="platform_external_tinyxml" />
+  <project path="external/tremor" name="platform_external_tremor" />
+  <project path="external/webkit" name="platform_external_webkit" />
+  <project path="external/wpa_supplicant" name="platform_external_wpa_supplicant" />
+  <project path="external/xdelta3" name="platform_external_xdelta3" />
+  <project path="external/xmlwriter" name="platform_external_xmlwriter" />
+  <project path="external/yaffs2" name="platform_external_yaffs2" />
+  <project path="external/zlib" name="platform_external_zlib" />
+
+  <project path="frameworks/base" name="platform_frameworks_base" remote="aosp-original" />
+  <project path="frameworks/opt/com.google.android" name="platform_frameworks_opt_com.google.android" />
+  <project path="frameworks/opt/com.google.android.googlelogin" name="platform_frameworks_opt_com.google.android.googlelogin" />
+  <project path="frameworks/opt/emoji" name="platform_frameworks_opt_emoji" />
+  <project path="frameworks/policies/base" name="platform_frameworks_policies_base" />
+  <project path="hardware/broadcom/wlan" name="platform_hardware_broadcom_wlan" />
+  <project path="hardware/libhardware" name="platform_hardware_libhardware" />
+  <project path="hardware/libhardware_legacy" name="platform_hardware_libhardware_legacy" />
+  <project path="hardware/msm7k" name="platform_hardware_msm7k" />
+  <project path="hardware/ril" name="platform_hardware_ril" />
+  <project path="hardware/ti/omap3" name="platform_hardware_ti_omap3" />
+  <project path="hardware/ti/wlan" name="platform_hardware_ti_wlan" />
+
+  <project path="packages/apps/AlarmClock" name="platform_packages_apps_AlarmClock" />
+  <project path="packages/apps/Bluetooth" name="platform_packages_apps_Bluetooth" />
+  <project path="packages/apps/Browser" name="platform_packages_apps_Browser" />
+  <project path="packages/apps/Calculator" name="platform_packages_apps_Calculator" />
+  <project path="packages/apps/Calendar" name="platform_packages_apps_Calendar" />
+  <project path="packages/apps/Camera" name="platform_packages_apps_Camera" />
+  <project path="packages/apps/CertInstaller" name="platform_packages_apps_CertInstaller" />
+  <project path="packages/apps/Contacts" name="platform_packages_apps_Contacts" />
+  <project path="packages/apps/Email" name="platform_packages_apps_Email" />
+  <project path="packages/apps/Gallery" name="platform_packages_apps_Gallery" />
+  <project path="packages/apps/Gallery3D" name="platform_packages_apps_Gallery3D" />
+  <project path="packages/apps/GlobalSearch" name="platform_packages_apps_GlobalSearch" />
+  <project path="packages/apps/GoogleSearch" name="platform_packages_apps_GoogleSearch" />
+  <project path="packages/apps/HTMLViewer" name="platform_packages_apps_HTMLViewer" />
+  <project path="packages/apps/IM" name="platform_packages_apps_IM" />
+  <project path="packages/apps/Launcher" name="platform_packages_apps_Launcher" />
+  <project path="packages/apps/Launcher2" name="platform_packages_apps_Launcher2" />
+  <project path="packages/apps/Mms" name="platform_packages_apps_Mms" />
+  <project path="packages/apps/Music" name="platform_packages_apps_Music" />
+  <project path="packages/apps/PackageInstaller" name="platform_packages_apps_PackageInstaller" />
+  <project path="packages/apps/Phone" name="platform_packages_apps_Phone" />
+  <project path="packages/apps/Settings" name="platform_packages_apps_Settings" />
+  <project path="packages/apps/SoundRecorder" name="platform_packages_apps_SoundRecorder" />
+  <project path="packages/apps/Stk" name="platform_packages_apps_Stk" />
+  <project path="packages/apps/Sync" name="platform_packages_apps_Sync" />
+  <project path="packages/apps/Updater" name="platform_packages_apps_Updater" />
+  <project path="packages/apps/VoiceDialer" name="platform_packages_apps_VoiceDialer" />
+  <project path="packages/inputmethods/LatinIME" name="platform_packages_inputmethods_LatinIME" />
+  <project path="packages/inputmethods/OpenWnn" name="platform_packages_inputmethods_OpenWnn" />
+  <project path="packages/inputmethods/PinyinIME" name="platform_packages_inputmethods_PinyinIME" />
+  <project path="packages/providers/ApplicationsProvider" name="platform_packages_providers_ApplicationsProvider" />
+  <project path="packages/providers/CalendarProvider" name="platform_packages_providers_CalendarProvider" />
+  <project path="packages/providers/ContactsProvider" name="platform_packages_providers_ContactsProvider" />
+  <project path="packages/providers/DownloadProvider" name="platform_packages_providers_DownloadProvider" />
+  <project path="packages/providers/DrmProvider" name="platform_packages_providers_DrmProvider" />
+  <project path="packages/providers/GoogleContactsProvider" name="platform_packages_providers_GoogleContactsProvider" />
+  <project path="packages/providers/GoogleSubscribedFeedsProvider" name="platform_packages_providers_GoogleSubscribedFeedsProvider" />
+  <project path="packages/providers/ImProvider" name="platform_packages_providers_ImProvider" />
+  <project path="packages/providers/ManagementProvider" name="platform_packages_providers_ManagementProvider" />
+  <project path="packages/providers/MediaProvider" name="platform_packages_providers_MediaProvider" />
+  <project path="packages/providers/TelephonyProvider" name="platform_packages_providers_TelephonyProvider" />
+  <project path="packages/providers/UserDictionaryProvider" name="platform_packages_providers_UserDictionaryProvider" />
+  <project path="packages/providers/WebSearchProvider" name="platform_packages_providers_WebSearchProvider" />
+  <project path="packages/services/EasService" name="platform_packages_services_EasService" />
+  <project path="packages/services/LockAndWipe" name="platform_packages_services_LockAndWipe" />
+  <project path="packages/wallpapers/Basic" name="platform_packages_wallpapers_Basic" />
+
+  <project path="prebuilt" name="platform_prebuilt" remote="aosp-original" />
+  <project path="system/bluetooth" name="platform_system_bluetooth" />
+  <project path="system/core" name="platform_system_core" remote="aosp-original" />
+  <project path="system/extras" name="platform_system_extras" />
+  <project path="system/wlan/ti" name="platform_system_wlan_ti" />
+  <project path="vendor/sample" name="platform_vendor_sample" />
+
+</manifest>

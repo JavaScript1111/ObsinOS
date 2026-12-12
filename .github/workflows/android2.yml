@@ -1,0 +1,468 @@
+name: Android 2.0 generic ARM build
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/android2.yml'
+      - '.github/android2/**'
+  pull_request:
+    paths:
+      - '.github/workflows/android2.yml'
+      - '.github/android2/**'
+
+concurrency:
+  group: android2-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 360
+    steps:
+      - name: Check out build configuration
+        uses: actions/checkout@v5
+
+      - name: Install Java 8 (legacy Android build requirement)
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '8'
+
+      - name: Install native build dependencies
+        run: |
+          sudo dpkg --add-architecture i386
+          sudo apt-get update
+          sudo apt-get install -y libx11-dev:i386 libreadline-dev:i386
+          sudo apt-get install -y \
+            bc bison build-essential curl flex g++-multilib gcc-multilib \
+            git gperf lib32ncurses5-dev lib32z1-dev libc6-dev-i386 \
+            libbz2-dev libffi-dev libgl1-mesa-dev liblzma-dev \
+            libncurses5 libreadline-dev libsqlite3-dev libssl-dev \
+            libx11-dev libxml2-utils make python-is-python3 unzip xsltproc zip zlib1g-dev
+
+      - name: Prepare the Android source workspace
+        run: mkdir -p android-2.0
+
+      - name: Fetch the Android 2.0 source tree
+        working-directory: android-2.0
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --depth 1 https://github.com/GerritCodeReview/git-repo.git "$RUNNER_TEMP/git-repo"
+          python3 "$RUNNER_TEMP/git-repo/repo" init \
+            --repo-url=https://github.com/GerritCodeReview/git-repo.git \
+            --repo-rev=main \
+            -u https://github.com/aosp-mirror-neo/platform_manifest \
+            -b refs/tags/android-2.0_r1_ --depth=1
+          # This manifest routes five projects to mirrors that have the exact
+          # android-2.0_r1 tag missing from aosp-mirror-neo.
+          cp "$GITHUB_WORKSPACE/.github/android2/default.xml" .repo/manifests/default.xml
+          python3 "$RUNNER_TEMP/git-repo/repo" sync -c -j"$(nproc)" --force-sync
+
+      - name: Apply JDK 8 and Python 3 compatibility patches
+        working-directory: android-2.0
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          import subprocess
+          import sys
+
+          check_file = Path('build/core/main.mk')
+          content = check_file.read_text()
+          old = r'1\.5'
+          new = r'1\.8'
+          if content.count(old) != 2:
+              raise SystemExit('Expected exactly two Java 1.5 checks in build/core/main.mk')
+          check_file.write_text(content.replace(old, new))
+
+          javac_file = Path('build/core/combo/javac.mk')
+          javac_rules = javac_file.read_text()
+          old_target = '-target 1.5'
+          if javac_rules.count(old_target) != 3:
+              raise SystemExit('Expected three legacy javac target flags')
+          javac_file.write_text(javac_rules.replace(old_target, '-source 1.5 -target 1.5'))
+
+          enum_file = Path('dalvik/libcore/luni/src/main/java/java/lang/Enum.java')
+          enum_source = enum_file.read_text()
+          old_enum = 'return ordinal - o.ordinal;'
+          if enum_source.count(old_enum) != 1:
+              raise SystemExit('Expected Enum.compareTo implementation')
+          enum_file.write_text(enum_source.replace(old_enum, 'return ordinal - o.ordinal();'))
+
+          enum_map_file = Path('dalvik/libcore/luni/src/main/java/java/util/EnumMap.java')
+          enum_map_source = enum_map_file.read_text()
+          old_map = 'return type.get(new MapEntry('
+          if enum_map_source.count(old_map) != 1:
+              raise SystemExit('Expected EnumMap iterator value conversion')
+          enum_map_file.write_text(enum_map_source.replace(old_map, 'return (E) type.get(new MapEntry('))
+
+          jdiff_file = Path('external/jdiff/src/jdiff/RootDocToXML.java')
+          jdiff_source = jdiff_file.read_text()
+          old_parameter = 'Parameter[] params ='
+          if jdiff_source.count(old_parameter) != 2:
+              raise SystemExit('Expected two JDiff Parameter declarations')
+          jdiff_file.write_text(jdiff_source.replace(old_parameter, 'com.sun.javadoc.Parameter[] params ='))
+
+          names_file = Path('external/webkit/WebCore/dom/make_names.pl')
+          names_source = names_file.read_text()
+          names_source = names_source.replace('use Switch;\n', '')
+          old_switch_start = '    switch ($type) {'
+          old_switch_end = '\n    }\n\n    close($names);'
+          if names_source.count(old_switch_start) != 1 or names_source.count(old_switch_end) != 1:
+              raise SystemExit('Expected one legacy Switch block in make_names.pl')
+          switch_start = names_source.index(old_switch_start)
+          switch_end = names_source.index(old_switch_end, switch_start) + len('\n    }')
+          new_switch = '''    if ($type eq "tags") {
+              $InParser->parse($names, \&parametersHandler, \&tagsHandler);
+          } elsif ($type eq "attrs") {
+              $InParser->parse($names, \&parametersHandler, \&attrsHandler);
+          } else {
+              die "Do not know how to parse $type";
+          }'''
+          names_file.write_text(names_source[:switch_start] + new_switch + names_source[switch_end:])
+
+          parser_file = Path('external/webkit/WebCore/bindings/scripts/InFilesParser.pm')
+          parser_source = parser_file.read_text()
+          common_condition = '        if ($isParsingCommonParameters) {'
+          if parser_source.count(common_condition) != 1:
+              raise SystemExit('Expected one common-parameter parsing branch')
+          parser_source = parser_source.replace(
+              common_condition,
+              '        if ($isParsingCommonParameters && /^\\s*(namespace|namespacePrefix|namespaceURI|guardFactoryWith|tagsNullNamespace|attrsNullNamespace|exportStrings)(?:\\s*=|\\s*$)/) {'
+          )
+          per_tag_branch = '        } else {\n            # Parsing per-tag parameters.'
+          if parser_source.count(per_tag_branch) != 1:
+              raise SystemExit('Expected one per-tag parsing branch')
+          parser_source = parser_source.replace(
+              per_tag_branch,
+              '        } else {\n            $isParsingCommonParameters = 0;\n            # Parsing per-tag parameters.'
+          )
+          parser_file.write_text(parser_source)
+
+          clearsilver_header = Path('external/clearsilver/util/neo_err.h')
+          clearsilver_source = clearsilver_header.read_text()
+          old_varargs = 'e,f,__VA_ARGS__'
+          if clearsilver_source.count(old_varargs) != 3:
+              raise SystemExit('Expected three ClearSilver C99 variadic macros')
+          clearsilver_header.write_text(clearsilver_source.replace(old_varargs, 'e,f,##__VA_ARGS__'))
+
+          config_file = Path('build/core/config.mk')
+          config_source = config_file.read_text()
+          old_cppflags = 'COMMON_GLOBAL_CPPFLAGS:= $(COMMON_GLOBAL_CFLAGS) -Wsign-promo'
+          if config_source.count(old_cppflags) != 1:
+              raise SystemExit('Expected the common Android C++ flags definition')
+          config_file.write_text(config_source.replace(old_cppflags, old_cppflags + ' -std=gnu++98 -fpermissive'))
+
+          types_file = Path('frameworks/base/include/utils/TypeHelpers.h')
+          types_source = types_file.read_text()
+          pattern = r'template<>[ \t]*\n(?=template <typename K, typename V>\nstruct trait_trivial_(?:ctor|dtor|copy|move))'
+          types_source, replacements = re.subn(pattern, '', types_source)
+          if replacements != 4:
+              raise SystemExit('Expected four invalid legacy TypeHelpers partial specializations')
+          types_file.write_text(types_source)
+
+          definitions_file = Path('build/core/definitions.mk')
+          definitions_source = definitions_file.read_text()
+          yacc_recipe = '$(YACC) $(PRIVATE_YACCFLAGS) -o $@ $<\n'
+          if definitions_source.count(yacc_recipe) != 1:
+              raise SystemExit('Expected the common Yacc generation recipe')
+          definitions_file.write_text(definitions_source.replace(
+              yacc_recipe,
+              yacc_recipe + "$(hide) sed -i 's/\\.hpp\"/.h\"/g' $@\n"
+          ))
+
+          fst_file = Path('external/srec/tools/thirdparty/OpenFst/fst/lib/fst.h')
+          fst_source = fst_file.read_text()
+          for symbol in ('isymbols_', 'osymbols_'):
+              old_copy = 'new SymbolTable(impl.' + symbol + ')'
+              if fst_source.count(old_copy) != 1:
+                  raise SystemExit('Expected OpenFst SymbolTable pointer copy for ' + symbol)
+              fst_source = fst_source.replace(old_copy, 'new SymbolTable(*impl.' + symbol + ')')
+          fst_file.write_text(fst_source)
+
+          elfutils_makefile = Path('external/elfutils/Android.mk')
+          elfutils_source = elfutils_makefile.read_text()
+          old_stpcpy_define = '-Dstpcpy=strcpy'
+          if elfutils_source.count(old_stpcpy_define) != 1:
+              raise SystemExit('Expected the elfutils stpcpy compatibility define')
+          elfutils_makefile.write_text(elfutils_source.replace(old_stpcpy_define, '-Dstpcpy=stpcpy'))
+
+          gtest_file = Path('external/gtest/test/gtest-filepath_test.cc')
+          gtest_source = gtest_file.read_text()
+          platform_includes = '#endif  // _WIN32_WCE\n\nnamespace testing {'
+          if gtest_source.count(platform_includes) != 1:
+              raise SystemExit('Expected the Google Test platform include section')
+          gtest_source = gtest_source.replace(
+              platform_includes,
+              '#endif  // _WIN32_WCE\n\n#ifndef _WIN32\n#include <unistd.h>\n#endif\n\nnamespace testing {'
+          )
+          gtest_file.write_text(gtest_source)
+
+          options_test = Path('external/gtest/test/gtest-options_test.cc')
+          options_source = options_test.read_text()
+          options_platform_includes = '#endif  // _WIN32_WCE\n\n// Indicates that this translation unit'
+          if options_source.count(options_platform_includes) != 1:
+              raise SystemExit('Expected the Google Test options platform include section')
+          options_source = options_source.replace(
+              options_platform_includes,
+              '#endif  // _WIN32_WCE\n\n#ifndef _WIN32\n#include <unistd.h>\n#endif\n\n// Indicates that this translation unit'
+          )
+          options_test.write_text(options_source)
+
+          adb_header = Path('system/core/adb/adb.h')
+          adb_source = adb_header.read_text()
+          old_trace_declaration = '  int     adb_trace_mask;'
+          if adb_source.count(old_trace_declaration) != 1:
+              raise SystemExit('Expected the legacy ADB trace-mask declaration')
+          adb_header.write_text(adb_source.replace(old_trace_declaration, '  extern int     adb_trace_mask;'))
+
+          genext2fs_config = Path('external/genext2fs/config.h')
+          genext2fs_source = genext2fs_config.read_text()
+          old_major_config = '/* #undef MAJOR_IN_SYSMACROS */'
+          if genext2fs_source.count(old_major_config) != 1:
+              raise SystemExit('Expected the genext2fs sysmacros feature check')
+          genext2fs_config.write_text(genext2fs_source.replace(old_major_config, '#define MAJOR_IN_SYSMACROS 1'))
+
+          jdwpspy_header = Path('development/tools/jdwpspy/Common.h')
+          jdwpspy_source = jdwpspy_header.read_text()
+          old_inline = '# define INLINE extern inline'
+          if jdwpspy_source.count(old_inline) != 1:
+              raise SystemExit('Expected the legacy JDWP spy inline definition')
+          jdwpspy_header.write_text(jdwpspy_source.replace(old_inline, '# define INLINE static inline'))
+
+          dex_header = Path('dalvik/libdex/DexFile.h')
+          dex_source = dex_header.read_text()
+          old_dex_inline = '# define DEX_INLINE extern __inline__'
+          if dex_source.count(old_dex_inline) != 1:
+              raise SystemExit('Expected the libdex legacy extern-inline definition')
+          dex_header.write_text(dex_source.replace(old_dex_inline, '# define DEX_INLINE static inline'))
+
+          qemu_misc = Path('external/qemu/android/utils/misc.c')
+          qemu_source = qemu_misc.read_text()
+          stdlib_include = '#include <stdlib.h>\n'
+          if qemu_source.count(stdlib_include) != 1:
+              raise SystemExit('Expected the qemu host utility include section')
+          sdl_compat = '''
+          #if defined(__linux__)
+          #include <pthread.h>
+
+          /* Compatibility for the prebuilt SDL archive on current glibc. */
+          int pthread_mutexattr_setkind_np(pthread_mutexattr_t* attr, int kind)
+          {
+              return pthread_mutexattr_settype(attr, kind);
+          }
+          #endif
+          '''
+          qemu_misc.write_text(qemu_source.replace(stdlib_include, stdlib_include + sdl_compat.lstrip()))
+
+          doclet_file = Path('cts/tools/signature-tools/src/signature/converter/doclet/DocletFactory.java')
+          doclet_source = doclet_file.read_text()
+          old_javadoc_args = 'javaNames.toList(), options.toList(), breakiterator,'
+          if doclet_source.count(old_javadoc_args) != 1:
+              raise SystemExit('Expected the legacy JavadocTool argument list')
+          doclet_file.write_text(doclet_source.replace(
+              old_javadoc_args,
+              'javaNames.toList(), options.toList(), java.util.Collections.<javax.tools.JavaFileObject>emptyList(), breakiterator,'
+          ))
+
+          preload_scanner = Path('external/webkit/WebCore/html/PreloadScanner.cpp')
+          preload_source = preload_scanner.read_text()
+          old_entity_include = '''// Use __GNUC__ instead of PLATFORM(GCC) to stay consistent with the gperf generated c file
+          #ifdef __GNUC__
+          // The main tokenizer includes this too so we are getting two copies of the data. However, this way the code gets inlined.
+          #include "HTMLEntityNames.c"
+          #else
+          // Not inlined for non-GCC compilers
+          struct Entity {
+              const char* name;
+              int code;
+          };
+          const struct Entity* findEntity(register const char* str, register unsigned int len);
+          #endif
+          '''
+          new_entity_declaration = '''// HTMLTokenizer.cpp includes the generated table once; share its lookup here.
+          struct Entity {
+              const char* name;
+              int code;
+          };
+          const struct Entity* findEntity(register const char* str, register unsigned int len);
+          '''
+          if preload_source.count(old_entity_include) != 1:
+              raise SystemExit('Expected the duplicate generated HTML entity table include')
+          preload_scanner.write_text(preload_source.replace(old_entity_include, new_entity_declaration))
+
+          qemu_hw_config = Path('external/qemu/android/tools/gen-hw-config.py')
+          qemu_hw_source = qemu_hw_config.read_text()
+          old_output_mode = 'out = open(targetFile,"wb")'
+          if qemu_hw_source.count(old_output_mode) != 1:
+              raise SystemExit('Expected the Python 2 binary-mode header generator output')
+          qemu_hw_config.write_text(qemu_hw_source.replace(old_output_mode, 'out = open(targetFile,"w")'))
+
+          media_jni_make = Path('frameworks/base/media/jni/Android.mk')
+          media_jni_source = media_jni_make.read_text()
+          old_pv_includes = '    $(PV_INCLUDES) \\\n'
+          if media_jni_source.count(old_pv_includes) != 1:
+              raise SystemExit('Expected the media JNI OpenCore include path')
+          amr_include = '    external/opencore/codecs_v2/audio/gsm_amr/amr_nb/enc/include \\\n'
+          media_jni_make.write_text(media_jni_source.replace(
+              old_pv_includes, amr_include + old_pv_includes
+          ))
+
+          vm_tests_make = Path('cts/tools/vm-tests/Android.mk')
+          vm_tests_source = vm_tests_make.read_text()
+          for module in ('cts-dalvik-buildutil', 'vm-tests'):
+              old_module = 'LOCAL_MODULE := ' + module
+              if vm_tests_source.count(old_module) != 1:
+                  raise SystemExit('Expected one CTS VM test module declaration: ' + module)
+              vm_tests_source = vm_tests_source.replace(old_module, old_module + '\nLOCAL_MODULE_TAGS := optional')
+          vm_tests_make.write_text(vm_tests_source)
+
+          def format_packages(packages):
+              slash = chr(92)
+              entries = [
+                  '    ' + package + (' ' + slash if index < len(packages) - 1 else '')
+                  for index, package in enumerate(packages)
+              ]
+              newline = chr(10)
+              return 'PRODUCT_PACKAGES := ' + slash + newline + newline.join(entries)
+
+          generic_product = Path('build/target/product/generic.mk')
+          generic_source = generic_product.read_text()
+          generic_marker = 'PRODUCT_PACKAGES := '
+          if generic_source.count(generic_marker) != 1:
+              raise SystemExit('Expected one generic product package list')
+          generic_start = generic_source.index(generic_marker)
+          generic_end = generic_source.index(chr(10) * 2 + '$(call inherit-product', generic_start)
+          generic_packages = ['Calculator', 'CertInstaller', 'Settings']
+          generic_source = generic_source[:generic_start] + format_packages(generic_packages) + generic_source[generic_end:]
+          generic_product.write_text(generic_source)
+
+          core_product = Path('build/target/product/core.mk')
+          core_source = core_product.read_text()
+          if core_source.count(generic_marker) != 1:
+              raise SystemExit('Expected one core product package list')
+          core_start = core_source.index(generic_marker)
+          core_end = len(core_source.rstrip(chr(10)))
+          core_packages = [
+              'framework-res', 'Browser', 'Launcher',
+              'ApplicationsProvider', 'ContactsProvider', 'DownloadProvider',
+              'MediaProvider', 'SettingsProvider', 'VpnServices', 'PackageInstaller',
+          ]
+          core_source = core_source[:core_start] + format_packages(core_packages) + core_source[core_end:]
+          core_product.write_text(core_source)
+
+          launcher_manifest = Path('packages/apps/Launcher2/AndroidManifest.xml')
+          launcher_source = launcher_manifest.read_text()
+          old_orientation = 'android:screenOrientation="nosensor"'
+          if launcher_source.count(old_orientation) != 1:
+              raise SystemExit('Expected one Launcher orientation declaration')
+          launcher_manifest.write_text(launcher_source.replace(
+              old_orientation, 'android:screenOrientation="landscape"'
+          ))
+
+          # The Android 2.0 build scripts predate Python 3. Convert the host
+          # scripts used by systemimage so the build can use Ubuntu's Python 3.
+          legacy_python_scripts = [
+              'build/tools/findleaves.py',
+              'build/tools/fileslist.py',
+              'build/tools/dexpreopt/dexpreopt.py',
+              'build/core/checktree',
+              'cts/tools/utils/android_api_description_splitter.py',
+              'cts/tools/utils/buildCts.py',
+              'external/webkit/V8Binding/v8/tools/js2c.py',
+              'external/webkit/V8Binding/v8/tools/jsmin.py',
+              'external/qemu/android/tools/gen-hw-config.py',
+              'external/qemu/gen-skin.py',
+              'external/qemu/gen-charmap.py',
+              'external/qemu/offset_layout.py',
+              'bionic/libc/kernel/tools/clean_header.py',
+              'bionic/libc/kernel/tools/cpp.py',
+              'bionic/libc/kernel/tools/utils.py',
+              'bionic/libc/kernel/tools/find_headers.py',
+              'bionic/libc/kernel/tools/find_users.py',
+              'bionic/libc/kernel/tools/kernel.py',
+              'bionic/libc/kernel/tools/update_all.py',
+              'bionic/libc/tools/bionic_utils.py',
+              'bionic/libc/tools/checksyscalls.py',
+              'bionic/libc/tools/genserv.py',
+              'bionic/libc/tools/gensyscalls.py',
+          ]
+          missing_scripts = [name for name in legacy_python_scripts if not Path(name).is_file()]
+          if missing_scripts:
+              raise SystemExit('Missing legacy Python build scripts: ' + ', '.join(missing_scripts))
+          subprocess.run(
+              [sys.executable, '-m', 'lib2to3', '-w', '-n', *legacy_python_scripts],
+              check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+          )
+          for script in legacy_python_scripts:
+              compile(Path(script).read_text(errors='replace'), script, 'exec')
+          PY
+          java -version
+          javac -version
+
+      - name: Restore Android C/C++ compiler cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.ccache
+          key: android2-ccache-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: |
+            android2-ccache-${{ runner.os }}-
+
+      - name: Build Android 2.0 generic ARM system image
+        working-directory: android-2.0
+        shell: bash
+        run: |
+          # Old envsetup scripts read unset shell variables, so do not enable nounset.
+          set -eo pipefail
+          export USE_CCACHE=1
+          export CCACHE_DIR="$HOME/.ccache"
+          mkdir -p "$CCACHE_DIR"
+          prebuilt/linux-x86/ccache/ccache -z || true
+          build_log="$RUNNER_TEMP/android2-build.log"
+          set +e
+          {
+            source build/envsetup.sh &&
+            lunch generic-user &&
+            make -j"$(nproc)" systemimage &&
+            { test -s out/target/product/generic/system.img || { echo 'Expected system.img was not produced.'; exit 1; }; }
+          } 2>&1 | tee "$build_log"
+          build_status=${PIPESTATUS[0]}
+          set -e
+          prebuilt/linux-x86/ccache/ccache -s || true
+          if [ "$build_status" -ne 0 ]; then
+            python3 - "$build_log" <<'PY'
+          import pathlib
+          import re
+          import sys
+          lines = pathlib.Path(sys.argv[1]).read_text(errors='replace').splitlines()
+          pattern = re.compile(r'undefined reference|multiple definition|ld:|collect2:|error:|fatal|killed|make:\s+\*\*\*', re.I)
+          matches = [f'{i + 1}: {line[:400]}' for i, line in enumerate(lines) if pattern.search(line) and len(line) < 2000]
+          failures = [i for i, line in enumerate(lines) if line.startswith('make: ***')]
+          context = [f'{i + 1}: {lines[i][:400]}' for failure in failures[-3:] for i in range(max(0, failure - 8), failure + 1)]
+          tail = '\n'.join((context + matches[-15:]) if context else (matches[-25:] if matches else lines[-20:]))[-5000:]
+          escaped = tail.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+          print('::error title=Android build diagnostics::' + escaped)
+          PY
+            exit "$build_status"
+          fi
+
+      - name: Save Android C/C++ compiler cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.ccache
+          key: android2-ccache-${{ runner.os }}-${{ github.run_id }}
+
+      - name: Upload Android system image
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-2.0-generic-arm-system-image
+          if-no-files-found: error
+          path: android-2.0/out/target/product/generic/system.img
