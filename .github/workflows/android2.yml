@@ -253,22 +253,23 @@ jobs:
               raise SystemExit('Expected the libdex legacy extern-inline definition')
           dex_header.write_text(dex_source.replace(old_dex_inline, '# define DEX_INLINE static inline'))
 
-          sdl_config = Path('prebuilt/linux-x86/sdl/include/SDL/SDL_config.h')
-          sdl_source = sdl_config.read_text()
-          old_recursive_mutex = '#define SDL_THREAD_PTHREAD_RECURSIVE_MUTEX_NP 1'
-          if sdl_source.count(old_recursive_mutex) != 1:
-              raise SystemExit('Expected the legacy SDL recursive mutex configuration')
-          sdl_config.write_text(sdl_source.replace(old_recursive_mutex, '#define SDL_THREAD_PTHREAD_RECURSIVE_MUTEX 1'))
+          qemu_misc = Path('external/qemu/android/utils/misc.c')
+          qemu_source = qemu_misc.read_text()
+          stdlib_include = '#include <stdlib.h>\n'
+          if qemu_source.count(stdlib_include) != 1:
+              raise SystemExit('Expected the qemu host utility include section')
+          sdl_compat = '''
+          #if defined(__linux__)
+          #include <pthread.h>
 
-          sdl_mutex = Path('external/qemu/distrib/sdl-1.2.12/src/thread/pthread/SDL_sysmutex.c')
-          mutex_source = sdl_mutex.read_text()
-          old_np_mutex = 'pthread_mutexattr_setkind_np(&attr, PTHREAD_MUTEX_RECURSIVE_NP);'
-          if mutex_source.count(old_np_mutex) != 1:
-              raise SystemExit('Expected the obsolete SDL pthread mutex API')
-          sdl_mutex.write_text(mutex_source.replace(
-              old_np_mutex,
-              'pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);'
-          ))
+          /* Compatibility for the prebuilt SDL archive on current glibc. */
+          int pthread_mutexattr_setkind_np(pthread_mutexattr_t* attr, int kind)
+          {
+              return pthread_mutexattr_settype(attr, kind);
+          }
+          #endif
+          '''
+          qemu_misc.write_text(qemu_source.replace(stdlib_include, stdlib_include + sdl_compat.lstrip()))
           PY
           java -version
           javac -version
