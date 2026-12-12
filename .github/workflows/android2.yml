@@ -305,6 +305,16 @@ jobs:
               raise SystemExit('Expected the Python 2 binary-mode header generator output')
           qemu_hw_config.write_text(qemu_hw_source.replace(old_output_mode, 'out = open(targetFile,"w")'))
 
+          media_jni_make = Path('frameworks/base/media/jni/Android.mk')
+          media_jni_source = media_jni_make.read_text()
+          old_pv_includes = '    $(PV_INCLUDES) \\\n'
+          if media_jni_source.count(old_pv_includes) != 1:
+              raise SystemExit('Expected the media JNI OpenCore include path')
+          amr_include = '    external/opencore/codecs_v2/audio/gsm_amr/amr_nb/enc/include \\\n'
+          media_jni_make.write_text(media_jni_source.replace(
+              old_pv_includes, amr_include + old_pv_includes
+          ))
+
           vm_tests_make = Path('cts/tools/vm-tests/Android.mk')
           vm_tests_source = vm_tests_make.read_text()
           for module in ('cts-dalvik-buildutil', 'vm-tests'):
@@ -341,7 +351,7 @@ jobs:
           core_start = core_source.index(generic_marker)
           core_end = len(core_source.rstrip(chr(10)))
           core_packages = [
-              'framework-res', 'Browser', 'Contacts', 'Launcher',
+              'framework-res', 'Browser', 'Launcher',
               'ApplicationsProvider', 'ContactsProvider', 'DownloadProvider',
               'MediaProvider', 'SettingsProvider', 'VpnServices', 'PackageInstaller',
           ]
