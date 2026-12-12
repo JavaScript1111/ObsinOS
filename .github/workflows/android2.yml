@@ -316,7 +316,7 @@ jobs:
 
           generic_product = Path('build/target/product/generic.mk')
           generic_source = generic_product.read_text()
-          for package in ('Email', 'Updater', 'Bluetooth', 'LatinIME'):
+          for package in ('Email', 'Updater', 'Bluetooth', 'LatinIME', 'DrmProvider'):
               package_line = '    ' + package + ' ' + chr(92) + '\n'
               if generic_source.count(package_line) != 1:
                   raise SystemExit('Expected one optional generic package entry: ' + package)
@@ -325,10 +325,12 @@ jobs:
 
           core_product = Path('build/target/product/core.mk')
           core_source = core_product.read_text()
-          package_line = '    HTMLViewer ' + chr(92) + '\n'
-          if core_source.count(package_line) != 1:
-              raise SystemExit('Expected one optional HTMLViewer package entry')
-          core_product.write_text(core_source.replace(package_line, ''))
+          for package in ('HTMLViewer', 'PicoTts', 'TtsService'):
+              package_line = '    ' + package + ' ' + chr(92) + '\n'
+              if core_source.count(package_line) != 1:
+                  raise SystemExit('Expected one optional core package entry: ' + package)
+              core_source = core_source.replace(package_line, '')
+          core_product.write_text(core_source)
 
           launcher_manifest = Path('packages/apps/Launcher2/AndroidManifest.xml')
           launcher_source = launcher_manifest.read_text()
