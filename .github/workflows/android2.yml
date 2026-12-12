@@ -44,20 +44,36 @@ jobs:
             libncurses5 libreadline-dev libsqlite3-dev libssl-dev \
             libx11-dev libxml2-utils make unzip xsltproc zip zlib1g-dev
 
+      - name: Restore Python 2.7 build-tool cache
+        id: python27-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/python2
+          key: android2-python27-${{ runner.os }}-2.7.18-v1
+
       - name: Build Python 2.7 for the Android 2.0 build scripts
         shell: bash
         run: |
           set -euo pipefail
-          git clone --depth 1 --branch v2.7.18 \
-            https://github.com/python/cpython.git "$RUNNER_TEMP/cpython-2.7"
-          cd "$RUNNER_TEMP/cpython-2.7"
-          CFLAGS='-O2 -fcommon -Wno-error=implicit-function-declaration' \
-            ./configure --prefix="$RUNNER_TEMP/python2" --with-ensurepip=no
-          make -j"$(nproc)"
-          make install
+          if [ ! -x "$RUNNER_TEMP/python2/bin/python2.7" ]; then
+            git clone --depth 1 --branch v2.7.18 \
+              https://github.com/python/cpython.git "$RUNNER_TEMP/cpython-2.7"
+            cd "$RUNNER_TEMP/cpython-2.7"
+            CFLAGS='-O2 -fcommon -Wno-error=implicit-function-declaration' \
+              ./configure --prefix="$RUNNER_TEMP/python2" --with-ensurepip=no
+            make -j"$(nproc)"
+            make install
+          fi
           ln -sf python2.7 "$RUNNER_TEMP/python2/bin/python"
           echo "$RUNNER_TEMP/python2/bin" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/python2/bin/python" --version
+
+      - name: Save Python 2.7 build-tool cache
+        if: steps.python27-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/python2
+          key: android2-python27-${{ runner.os }}-2.7.18-v1
 
       - name: Prepare the Android source workspace
         run: mkdir -p android-2.0
@@ -356,6 +372,7 @@ jobs:
           export USE_CCACHE=1
           export CCACHE_DIR="$HOME/.ccache"
           mkdir -p "$CCACHE_DIR"
+          prebuilt/linux-x86/ccache/ccache -z || true
           build_log="$RUNNER_TEMP/android2-build.log"
           set +e
           {
