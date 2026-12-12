@@ -211,6 +211,17 @@ jobs:
               '#endif  // _WIN32_WCE\n\n#ifndef _WIN32\n#include <unistd.h>\n#endif\n\nnamespace testing {'
           )
           gtest_file.write_text(gtest_source)
+
+          options_test = Path('external/gtest/test/gtest-options_test.cc')
+          options_source = options_test.read_text()
+          options_platform_includes = '#endif  // _WIN32_WCE\n\n// Indicates that this translation unit'
+          if options_source.count(options_platform_includes) != 1:
+              raise SystemExit('Expected the Google Test options platform include section')
+          options_source = options_source.replace(
+              options_platform_includes,
+              '#endif  // _WIN32_WCE\n\n#ifndef _WIN32\n#include <unistd.h>\n#endif\n\n// Indicates that this translation unit'
+          )
+          options_test.write_text(options_source)
           PY
           java -version
           javac -version
