@@ -222,6 +222,13 @@ jobs:
               '#endif  // _WIN32_WCE\n\n#ifndef _WIN32\n#include <unistd.h>\n#endif\n\n// Indicates that this translation unit'
           )
           options_test.write_text(options_source)
+
+          adb_header = Path('system/core/adb/adb.h')
+          adb_source = adb_header.read_text()
+          old_trace_declaration = '  int     adb_trace_mask;'
+          if adb_source.count(old_trace_declaration) != 1:
+              raise SystemExit('Expected the legacy ADB trace-mask declaration')
+          adb_header.write_text(adb_source.replace(old_trace_declaration, '  extern int     adb_trace_mask;'))
           PY
           java -version
           javac -version
