@@ -155,8 +155,8 @@ jobs:
           clearsilver_header = Path('external/clearsilver/util/neo_err.h')
           clearsilver_source = clearsilver_header.read_text()
           old_varargs = 'e,f,__VA_ARGS__'
-          if clearsilver_source.count(old_varargs) != 2:
-              raise SystemExit('Expected both ClearSilver C99 variadic error macros')
+          if clearsilver_source.count(old_varargs) != 3:
+              raise SystemExit('Expected three ClearSilver C99 variadic macros')
           clearsilver_header.write_text(clearsilver_source.replace(old_varargs, 'e,f,##__VA_ARGS__'))
           PY
           java -version
