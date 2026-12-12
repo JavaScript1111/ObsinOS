@@ -42,38 +42,7 @@ jobs:
             git gperf lib32ncurses5-dev lib32z1-dev libc6-dev-i386 \
             libbz2-dev libffi-dev libgl1-mesa-dev liblzma-dev \
             libncurses5 libreadline-dev libsqlite3-dev libssl-dev \
-            libx11-dev libxml2-utils make unzip xsltproc zip zlib1g-dev
-
-      - name: Restore Python 2.7 build-tool cache
-        id: python27-cache
-        uses: actions/cache/restore@v4
-        with:
-          path: ${{ runner.temp }}/python2
-          key: android2-python27-${{ runner.os }}-2.7.18-v1
-
-      - name: Build Python 2.7 for the Android 2.0 build scripts
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [ ! -x "$RUNNER_TEMP/python2/bin/python2.7" ]; then
-            git clone --depth 1 --branch v2.7.18 \
-              https://github.com/python/cpython.git "$RUNNER_TEMP/cpython-2.7"
-            cd "$RUNNER_TEMP/cpython-2.7"
-            CFLAGS='-O2 -fcommon -Wno-error=implicit-function-declaration' \
-              ./configure --prefix="$RUNNER_TEMP/python2" --with-ensurepip=no
-            make -j"$(nproc)"
-            make install
-          fi
-          ln -sf python2.7 "$RUNNER_TEMP/python2/bin/python"
-          echo "$RUNNER_TEMP/python2/bin" >> "$GITHUB_PATH"
-          "$RUNNER_TEMP/python2/bin/python" --version
-
-      - name: Save Python 2.7 build-tool cache
-        if: steps.python27-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: ${{ runner.temp }}/python2
-          key: android2-python27-${{ runner.os }}-2.7.18-v1
+            libx11-dev libxml2-utils make python-is-python3 unzip xsltproc zip zlib1g-dev
 
       - name: Prepare the Android source workspace
         run: mkdir -p android-2.0
@@ -94,7 +63,7 @@ jobs:
           cp "$GITHUB_WORKSPACE/.github/android2/default.xml" .repo/manifests/default.xml
           python3 "$RUNNER_TEMP/git-repo/repo" sync -c -j"$(nproc)" --force-sync
 
-      - name: Apply JDK 8 compatibility patches to Android Java sources
+      - name: Apply JDK 8 and Python 3 compatibility patches
         working-directory: android-2.0
         shell: bash
         run: |
@@ -102,6 +71,8 @@ jobs:
           python3 - <<'PY'
           from pathlib import Path
           import re
+          import subprocess
+          import sys
 
           check_file = Path('build/core/main.mk')
           content = check_file.read_text()
@@ -351,6 +322,43 @@ jobs:
           if core_source.count(package_line) != 1:
               raise SystemExit('Expected one optional HTMLViewer package entry')
           core_product.write_text(core_source.replace(package_line, ''))
+
+          # The Android 2.0 build scripts predate Python 3. Convert the host
+          # scripts used by systemimage so the build can use Ubuntu's Python 3.
+          legacy_python_scripts = [
+              'build/tools/findleaves.py',
+              'build/tools/fileslist.py',
+              'build/tools/dexpreopt/dexpreopt.py',
+              'build/core/checktree',
+              'cts/tools/utils/android_api_description_splitter.py',
+              'cts/tools/utils/buildCts.py',
+              'external/webkit/V8Binding/v8/tools/js2c.py',
+              'external/webkit/V8Binding/v8/tools/jsmin.py',
+              'external/qemu/android/tools/gen-hw-config.py',
+              'external/qemu/gen-skin.py',
+              'external/qemu/gen-charmap.py',
+              'external/qemu/offset_layout.py',
+              'bionic/libc/kernel/tools/clean_header.py',
+              'bionic/libc/kernel/tools/cpp.py',
+              'bionic/libc/kernel/tools/utils.py',
+              'bionic/libc/kernel/tools/find_headers.py',
+              'bionic/libc/kernel/tools/find_users.py',
+              'bionic/libc/kernel/tools/kernel.py',
+              'bionic/libc/kernel/tools/update_all.py',
+              'bionic/libc/tools/bionic_utils.py',
+              'bionic/libc/tools/checksyscalls.py',
+              'bionic/libc/tools/genserv.py',
+              'bionic/libc/tools/gensyscalls.py',
+          ]
+          missing_scripts = [name for name in legacy_python_scripts if not Path(name).is_file()]
+          if missing_scripts:
+              raise SystemExit('Missing legacy Python build scripts: ' + ', '.join(missing_scripts))
+          subprocess.run(
+              [sys.executable, '-m', 'lib2to3', '-w', '-n', *legacy_python_scripts],
+              check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+          )
+          for script in legacy_python_scripts:
+              compile(Path(script).read_text(errors='replace'), script, 'exec')
           PY
           java -version
           javac -version
