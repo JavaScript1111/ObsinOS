@@ -63,8 +63,10 @@ jobs:
           set -euo pipefail
           git clone --depth 1 https://github.com/GerritCodeReview/git-repo.git "$RUNNER_TEMP/git-repo"
           python3 "$RUNNER_TEMP/git-repo/repo" init \
+            --repo-url=https://github.com/GerritCodeReview/git-repo.git \
+            --repo-rev=main \
             -u https://github.com/aosp-mirror-neo/platform_manifest \
-            -b android-2.0_r1_ --depth=1
+            -b refs/tags/android-2.0_r1_ --depth=1
           # This manifest routes five projects to mirrors that have the exact
           # android-2.0_r1 tag missing from aosp-mirror-neo.
           cp "$GITHUB_WORKSPACE/.github/android2/default.xml" .repo/manifests/default.xml
