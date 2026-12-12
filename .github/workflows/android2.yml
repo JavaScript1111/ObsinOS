@@ -193,6 +193,13 @@ jobs:
                   raise SystemExit('Expected OpenFst SymbolTable pointer copy for ' + symbol)
               fst_source = fst_source.replace(old_copy, 'new SymbolTable(*impl.' + symbol + ')')
           fst_file.write_text(fst_source)
+
+          elfutils_makefile = Path('external/elfutils/Android.mk')
+          elfutils_source = elfutils_makefile.read_text()
+          old_stpcpy_define = '-Dstpcpy=strcpy'
+          if elfutils_source.count(old_stpcpy_define) != 1:
+              raise SystemExit('Expected the elfutils stpcpy compatibility define')
+          elfutils_makefile.write_text(elfutils_source.replace(old_stpcpy_define, '-Dstpcpy=stpcpy'))
           PY
           java -version
           javac -version
