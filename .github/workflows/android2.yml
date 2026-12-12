@@ -151,6 +151,13 @@ jobs:
               '        } else {\n            $isParsingCommonParameters = 0;\n            # Parsing per-tag parameters.'
           )
           parser_file.write_text(parser_source)
+
+          clearsilver_header = Path('external/clearsilver/util/neo_err.h')
+          clearsilver_source = clearsilver_header.read_text()
+          old_varargs = 'e,f,__VA_ARGS__'
+          if clearsilver_source.count(old_varargs) != 2:
+              raise SystemExit('Expected both ClearSilver C99 variadic error macros')
+          clearsilver_header.write_text(clearsilver_source.replace(old_varargs, 'e,f,##__VA_ARGS__'))
           PY
           java -version
           javac -version
